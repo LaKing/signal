@@ -53,7 +53,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSModalResponse, NSModalResponseOK,
-    NSOpenPanel, NSSavePanel,
+    NSOpenPanel, NSSavePanel, NSWindow,
 };
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
@@ -115,10 +115,10 @@ enum UserEvent {
     /// A system panel closed: what it was for, and the path chosen (None:
     /// cancelled). The panels run modeless ([`begin_panel`]).
     Chosen(Choice, Option<PathBuf>),
-    /// An alert closed: what it asked, and the button answered (its index,
-    /// the first 0; None for another answer). The alerts run as sheets
-    /// ([`begin_alert`]).
-    Answered(Asked, Option<usize>),
+    /// An alert closed: what it asked, the button answered (its index, the
+    /// first 0; None for another answer) and the project folder it asked
+    /// about. The alerts run as sheets ([`begin_alert`]).
+    Answered(Asked, Option<usize>, Option<PathBuf>),
 }
 
 /// What an alert asked.
@@ -393,9 +393,12 @@ struct Windows {
     /// The Settings window (ADR 0034), when open: no project window, never
     /// in the layout.
     settings: Option<Settings>,
-    /// An alert is showing ([`begin_alert`]): nothing else is asked until
-    /// it is answered.
+    /// An alert is showing ([`begin_alert`]): nothing else is asked, and
+    /// no other project opened, until it is answered.
     asking: bool,
+    /// The window the alert's sheet is attached to: when it is gone (a
+    /// layout applied, say) with no answer, nothing is asking any more.
+    sheet: Option<Retained<NSWindow>>,
 }
 
 /// The Settings window: its WebView and window (dropped in this order).
@@ -909,7 +912,15 @@ impl Windows {
             return;
         }
         self.asking = true;
-        begin_alert(&alert, mtm, proxy, asked);
+        self.sheet = begin_alert(&alert, mtm, proxy, asked, self.dir.clone());
+    }
+
+    /// Whether the alert's sheet went with its window, unanswered.
+    fn sheet_gone(&mut self) {
+        if self.sheet.as_ref().is_some_and(|w| !w.isVisible()) {
+            self.asking = false;
+            self.sheet = None;
+        }
     }
 
     /// The answer to a page's `folder.choose`: the folder chosen (an import's
@@ -1261,6 +1272,7 @@ fn main() -> ExitCode {
         writing: None,
         settings: None,
         asking: false,
+        sheet: None,
     };
     windows.tracker = Tracker::new(&windows.screens.key, Instant::now());
     let layout = windows.stored();
@@ -1299,6 +1311,7 @@ fn main() -> ExitCode {
             }
             Event::MainEventsCleared => {
                 windows.poll(target, &proxy);
+                windows.sheet_gone();
                 windows.answered();
                 if let Some(server) = server.as_ref() {
                     windows.save(server, false);
@@ -1349,9 +1362,16 @@ fn main() -> ExitCode {
                 _ => None,
             },
             Event::UserEvent(UserEvent::Menu(MenuAction::Quit)) => Some(QuitRoute::Menu),
-            Event::UserEvent(UserEvent::Answered(asked, index)) => {
+            Event::UserEvent(UserEvent::Answered(asked, index, about)) => {
                 windows.asking = false;
+                windows.sheet = None;
                 match (asked, server.as_ref()) {
+                    // Asked about another project than the one open now: the
+                    // answer is let go (asked again on the next request).
+                    _ if about != windows.dir => None,
+                    // The last window's close, while another window opened:
+                    // nothing quits.
+                    (Asked::Close(QuitRoute::Window), _) if windows.list.len() > 1 => None,
                     (Asked::Close(route), _) => {
                         answered = Some(sheet_answer(route, index));
                         Some(route)
@@ -1591,6 +1611,11 @@ fn open_project(
         Ok(target_path) => target_path,
         Err(refusal) => return windows.tell(target, proxy, "signal-app-error", refusal),
     };
+    // Its answer is about the project open now (the review of 7a7e5ee).
+    if windows.asking {
+        let refusal = "answer the question Signal shows first";
+        return windows.tell(target, proxy, "signal-app-error", refusal);
+    }
     windows.save(server, true);
     match server.project() {
         Some(project) if project.edited => {
@@ -1786,11 +1811,20 @@ fn save_alert(route: QuitRoute, name: &str) -> Option<Retained<NSAlert>> {
 /// once; when it closes, `proxy` is sent [`UserEvent::Answered`] with
 /// `asked` and the button's index. A modal alert (`runModal`) would run
 /// inside tao's event handler, where a quit asked meanwhile waits for
-/// itself forever (as [`begin_panel`]). With no window to attach to, it
-/// runs modally after all.
-fn begin_alert(alert: &NSAlert, mtm: MainThreadMarker, proxy: &Proxy, asked: Asked) {
+/// itself forever (as [`begin_panel`]). The key or main window, else
+/// (Signal in the background: neither) its first visible window; with none
+/// at all it runs modally after all. `about` is the project folder asked
+/// about, sent back with the answer. Returns the window it is attached to.
+fn begin_alert(
+    alert: &NSAlert,
+    mtm: MainThreadMarker,
+    proxy: &Proxy,
+    asked: Asked,
+    about: Option<PathBuf>,
+) -> Option<Retained<NSWindow>> {
     let proxy = proxy.clone();
     let asked = std::cell::Cell::new(Some(asked));
+    let about = std::cell::Cell::new(about);
     let answered = move |response: NSModalResponse| {
         let Some(asked) = asked.take() else {
             return;
@@ -1798,15 +1832,29 @@ fn begin_alert(alert: &NSAlert, mtm: MainThreadMarker, proxy: &Proxy, asked: Ask
         let index = response
             .checked_sub(NSAlertFirstButtonReturn)
             .and_then(|i| usize::try_from(i).ok());
-        let _ = proxy.send_event(UserEvent::Answered(asked, index));
+        let _ = proxy.send_event(UserEvent::Answered(asked, index, about.take()));
     };
     let app = NSApplication::sharedApplication(mtm);
-    match app.keyWindow().or_else(|| app.mainWindow()) {
+    let visible = || {
+        let all = app.windows();
+        (0..all.count())
+            .map(|i| all.objectAtIndex(i))
+            .find(|w| w.isVisible())
+    };
+    match app
+        .keyWindow()
+        .or_else(|| app.mainWindow())
+        .or_else(visible)
+    {
         Some(window) => {
             let handler = RcBlock::new(answered);
             alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
+            Some(window)
         }
-        None => answered(alert.runModal()),
+        None => {
+            answered(alert.runModal());
+            None
+        }
     }
 }
 

@@ -520,6 +520,11 @@ impl Host {
         }
         // `signal ui` of a `.signal` file: its machine-local state.
         host.identify();
+        // The watch's first look goes with the list, so a change before
+        // the next look is one (the review of 3f07c04).
+        if matches!(host.backend, Backend::CoreAudio) {
+            host.devices_seen = signal_audio::devices_seen();
+        }
         host.list_devices();
         host
     }

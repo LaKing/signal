@@ -381,7 +381,13 @@ impl Host {
                     "the output follows the system's default: playing again from frame 0 at {} Hz",
                     self.rate
                 ),
-                Err(failure) => failure.message,
+                // The new default did not open (not ready yet, say): it
+                // waits for the output as a run stopped by its device does
+                // (the review of 3f07c04).
+                Err(failure) => match self.wait_for_device() {
+                    Some(waiting) => format!("{}; stopped, {waiting}", failure.message),
+                    None => failure.message,
+                },
             };
             if let Some(mode) = self.app.as_mut() {
                 mode.message = Some(message.clone());
