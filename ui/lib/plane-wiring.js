@@ -100,10 +100,35 @@ export function cableKind(connection, index) {
 export function edgeCableMoves(cable, connections, inStack, address) {
   const out = Boolean(cable?.b?.edge);
   if (!out && !cable?.a?.edge) return [];
-  return (connections ?? [])
-    .filter((c) => (out ? c.from === cable.from && !inStack(c.to) : c.to === cable.to && !inStack(c.from)))
+  return cableConnections(cable, connections, inStack)
     .map((c) => ({ was: { from: c.from, to: c.to }, now: out ? { from: address, to: c.to } : { from: c.from, to: address } }))
     .filter((m) => m.now.from !== m.was.from || m.now.to !== m.was.to);
+}
+
+/**
+ * The connections a Wiring cable stands for (`wiringModel`'s cable; `connections` the top level's, `inStack(a)` whether an
+ * address lies in the Stack): its own between two instruments, every one its edge pin fans out to through the Stack's edge.
+ * `[{from, to}]`, what unplugging the cable removes.
+ */
+export function cableConnections(cable, connections, inStack) {
+  if (!cable) return [];
+  const out = Boolean(cable.b?.edge);
+  if (!out && !cable.a?.edge) return [{ from: cable.from, to: cable.to }];
+  return (connections ?? [])
+    .filter((c) => (out ? c.from === cable.from && !inStack(c.to) : c.to === cable.to && !inStack(c.from)))
+    .map((c) => ({ from: c.from, to: c.to }));
+}
+
+/**
+ * The cable plugged into port `port` (`wiringModel`'s port) among the Wiring level's hit `items` (the owner's, 2026-12-02:
+ * "I cannot pull it out and patch it elsewhere"): an input's one cable, which a press on the input grabs by its end there,
+ * as a patch cord is pulled by its plug. Null for an output (a press there starts a new cable: an output fans out) and for
+ * an input that several cables meet (a press there starts a new one; each is grabbed by its line).
+ */
+export function pluggedCable(items, port) {
+  if (port?.side !== 'in') return null;
+  const plugged = (items ?? []).filter((i) => i.kind === 'cable' && !i.cable?.b?.edge && i.cable?.to === port.address);
+  return plugged.length === 1 ? plugged[0] : null;
 }
 
 /**

@@ -13,7 +13,7 @@ import { parseContent } from './panel-tree.js';
 import { panelCards, parsePlane } from './plane-file.js';
 import { assignInstruments, edgePins, stackMembers } from './plane-instruments.js';
 import { pinPlaces, stackLayout } from './plane-layout.js';
-import { assignTracks, cableKind, edgeCableMoves, portIndex, polylinePath, simplify, wiringLayout, wiringModel } from './plane-wiring.js';
+import { assignTracks, cableConnections, cableKind, edgeCableMoves, pluggedCable, portIndex, polylinePath, simplify, wiringLayout, wiringModel } from './plane-wiring.js';
 import { PU } from './plate.js';
 
 const root = new URL('../../', import.meta.url);
@@ -227,4 +227,26 @@ test('a cable through the Stack’s edge moved: every connection it stands for, 
   assert.deepEqual(edgeCableMoves(into, connections, inStack, '/pad.hz'), [{ was: { from: '/in.l', to: '/synth.hz' }, now: { from: '/in.l', to: '/pad.hz' } }]);
   assert.deepEqual(edgeCableMoves(into, connections, inStack, '/synth.hz'), [], 'already there');
   assert.deepEqual(edgeCableMoves({ ...into, a: { entry: 'x', address: '/in.l' } }, connections, inStack, '/pad.hz'), [], 'not through the edge');
+});
+
+test('an input’s plug grabs its one cable; an output, or an input several cables meet, starts a new one (the owner’s, 2026-12-02)', () => {
+  const cable = (from, to, edge = null) => ({ kind: 'cable', id: `${from} ${to}`, cable: { from, to, a: edge === 'in' ? { edge: 'in', pin: to } : { address: from }, b: edge === 'out' ? { edge: 'out', pin: from } : { address: to } }, points: [] });
+  const items = [cable('/synth.out', '/echo.in'), cable('/pad.out', '/bus.d'), cable('/drums.out', '/bus.d'), cable('/in.l', '/synth.hz', 'in'), cable('/master.out', '/out.l', 'out'), { kind: 'port', id: 'p' }];
+  assert.equal(pluggedCable(items, { side: 'in', address: '/echo.in' })?.id, '/synth.out /echo.in');
+  assert.equal(pluggedCable(items, { side: 'in', address: '/synth.hz' })?.id, '/in.l /synth.hz', 'from the Stack’s edge');
+  assert.equal(pluggedCable(items, { side: 'in', address: '/bus.d' }), null, 'two cables meet');
+  assert.equal(pluggedCable(items, { side: 'out', address: '/synth.out' }), null, 'an output fans out');
+  assert.equal(pluggedCable(items, { side: 'in', address: '/nowhere.in' }), null);
+});
+
+test('a cable unplugged: its own connection, or every one its edge pin stands for', () => {
+  const connections = [{ from: '/synth.out', to: '/bus.in' }, { from: '/synth.out', to: '/rec.in' }, { from: '/synth.out', to: '/echo.in' }, { from: '/in.l', to: '/synth.hz' }];
+  const inStack = (a) => ['synth', 'echo', 'pad'].includes(a.replace(/^\//, '').split(/[./]/)[0]);
+  assert.deepEqual(cableConnections({ from: '/synth.out', to: '/echo.in', a: { entry: 'synth' }, b: { entry: 'echo' } }, connections, inStack), [{ from: '/synth.out', to: '/echo.in' }]);
+  assert.deepEqual(cableConnections({ from: '/synth.out', to: '/bus.in', a: { entry: 'synth' }, b: { edge: 'out', pin: '/synth.out' } }, connections, inStack), [
+    { from: '/synth.out', to: '/bus.in' },
+    { from: '/synth.out', to: '/rec.in' },
+  ]);
+  assert.deepEqual(cableConnections({ from: '/in.l', to: '/synth.hz', a: { edge: 'in', pin: '/synth.hz' }, b: { entry: 'synth' } }, connections, inStack), [{ from: '/in.l', to: '/synth.hz' }]);
+  assert.deepEqual(cableConnections(null, connections, inStack), []);
 });

@@ -83,7 +83,7 @@ import { absentInputBoxes, cableDrop, clockBadge, deviceEntry, keepOrder, channe
 import { BOX_PU, OTHERS_PU, TEXT, TRAY_LINE_PU, capChars, boxPorts, cablePath, othersBoxes, pinPlaces, planeLayout, stackLayout, textSize, textSizes } from '../lib/plane-layout.js';
 import { NOT_CONTROLS, READERS, bindList, fitText } from '../lib/schematic-controls.js';
 import { CONTROL_BAND, ENGINE_BAND, FOCUS_BAND, LIFT, MARGIN_PX, WIRING_BAND, depthOf, engineBand, fitAll, fitScale, fitWidth, instrumentAt, levelOf, panBy, planeFades, reachesFit, scrollStack, splitDepth, toPlane, toScreen, zoomAbout, zoomStep } from '../lib/plane-zoom.js';
-import { WIRING_TEXT, edgeCableMoves, polylinePath, portIndex, wiringLayout, wiringModel } from '../lib/plane-wiring.js';
+import { WIRING_TEXT, cableConnections, edgeCableMoves, pluggedCable, polylinePath, portIndex, wiringLayout, wiringModel } from '../lib/plane-wiring.js';
 import { automations, controlLayout, engineOf, innerAddress } from '../lib/plane-control.js';
 import { packageOf } from '../lib/plane-package.js';
 import { CARD_RX, REVEAL, chipPath, engineLayout, insideOf, locateAddress, revealShare } from '../lib/plane-engine.js';
@@ -3095,14 +3095,17 @@ export class SignalPlane extends HTMLElement {
     if (event.button !== 0 || event.composedPath().includes(this.bar) || event.composedPath().includes(this.chooser)) return;
     this.closeChooser();
     const at = this.point(event);
-    const hit = this.hitAt(at);
-    const end = this.grabbedEnd(hit, at);
+    const pressed = this.hitAt(at);
+    // An input's plug at Wiring: its cable grabbed by that end, to be pulled out or patched elsewhere (a click still selects the port).
+    const plug = pressed?.level === 'wiring' && pressed.kind === 'port' ? pluggedCable(this.stacks.get(this.focused)?.wiringItems, pressed.port) : null;
+    const hit = plug ? { level: 'wiring', ...plug } : pressed;
+    const end = plug ? 'to' : this.grabbedEnd(hit, at);
     if (!hit || !(DRAG_FROM.has(hit.kind) || (hit.kind === 'e-pin' && this.engineEditing()) || end)) return;
     this.adopt(hit);
     event.stopPropagation();
     event.preventDefault();
     this.settleTravel();
-    this.gesture = { hit, id: event.pointerId, start: at, moved: false, end };
+    this.gesture = { hit, id: event.pointerId, start: at, moved: false, end, pressed };
     this.stage.setPointerCapture?.(event.pointerId);
   }
 
@@ -3183,7 +3186,7 @@ export class SignalPlane extends HTMLElement {
       const at = this.point(event);
       if (gesture.moved && gesture.end) this.dropWireEnd(gesture.hit, gesture.end, at);
       else if (gesture.moved) this.dropCable(gesture.hit, at);
-      else this.select(selectionOf(gesture.hit));
+      else this.select(selectionOf(gesture.pressed ?? gesture.hit));
       return;
     }
     if (!this.drag || event.pointerId !== this.drag.id) return;
@@ -3220,6 +3223,8 @@ export class SignalPlane extends HTMLElement {
     if (hit.kind === 'e-wire') return this.writeEngine(rewireOps(hit, end, to, this.graph?.composites?.[hit.patchLevel]));
     if (hit.kind === 'e-bind' && hit.prefix) return this.dropInnerBind(hit, to, at, end);
     if (hit.kind === 'e-bind') return this.dropBindLeg(hit, to, at);
+    // A Wiring cable's end dropped where nothing is: pulled out, every connection it stands for removed (one undo).
+    if (hit.kind === 'cable' && !to) return this.unplugCable(hit.cable);
     if (hit.kind === 'cable' && (hit.cable.a.edge || hit.cable.b.edge)) return this.dropEdgeCable(hit.cable, to);
     const old = hit.kind === 'cable' ? hit.cable : hit.auto;
     let from = old.from;
@@ -3267,6 +3272,18 @@ export class SignalPlane extends HTMLElement {
    * A cable through the Stack's edge with its inner end dropped (`grabbedEnd`): onto a port of the side it needs, every
    * connection it stands for moved there in one patch (one undo), their ends outside the Stack kept.
    */
+  /** A Wiring cable pulled out (`dropWireEnd` onto nothing): the connections it stands for removed, in one patch. */
+  unplugCable(cable) {
+    const inStack = (address) => this.model?.stackOf?.get(instanceOf(address)) === this.focused;
+    const gone = cableConnections(cable, this.graph?.top?.connections ?? [], inStack);
+    if (!gone.length) return this.say('Not unplugged: no connection stands for this cable');
+    const what = gone.length === 1 ? `${gone[0].from} → ${gone[0].to} unplugged` : `${gone.length} connections through the Stack’s edge unplugged`;
+    return this.writePatch(
+      gone.map((c) => removeConnection(c.from, c.to)),
+      what,
+    );
+  }
+
   dropEdgeCable(cable, to) {
     const want = cable.b.edge ? 'out' : 'in';
     if (to?.kind !== 'port' || to.port.side !== want) return this.say(`Not moved: drop the cable’s end on ${want === 'out' ? 'an output' : 'an input'} of an instrument`);
