@@ -94,8 +94,10 @@ test('one package, the same rectangle and signal pins at the Wiring, Control and
       assert.ok(pkg.outs.every((o) => o.y < pin.y), 'under the signal outputs');
     }
   }
-  assert.deepEqual(s.packages.get('card:mono-synth').ins.map((p) => p.address), ['/melody.tick']);
-  assert.deepEqual(s.packages.get('card:mono-synth').outs.map((p) => p.address), ['/synth.out']);
+  assert.deepEqual(s.packages.get('card:mono-synth').ins.filter((p) => p.connected !== false).map((p) => p.address), ['/melody.tick']);
+  assert.deepEqual(s.packages.get('card:mono-synth').outs.filter((p) => p.connected !== false).map((p) => p.address), ['/synth.out']);
+  // Its free ports are pins too, after them, drawn hollow (2026-12-02).
+  assert.ok(s.packages.get('card:mono-synth').ins.slice(1).every((p) => p.connected === false));
 });
 
 test('the package never covers a control: clear of every one by CLEARANCE, its pins too; within the instrument; deterministic', () => {

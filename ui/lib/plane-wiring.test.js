@@ -42,9 +42,12 @@ function studioLayout(stack) {
   return stackLayout(stack, stack.instruments.map((entry) => ({ entry, w: stack.width * PU, h: heights[entry], x: null })));
 }
 
-const portsText = (model) => Object.fromEntries([...model.ports].map(([e, p]) => [e, { ins: p.ins.map((q) => `${q.address} ${q.kind}`), outs: p.outs.map((q) => `${q.address} ${q.kind}`) }]));
+const portsText = (model, connected = true) => {
+  const pick = (list) => list.filter((q) => (q.connected !== false) === connected).map((q) => `${q.address} ${q.kind}`);
+  return Object.fromEntries([...model.ports].map(([e, p]) => [e, { ins: pick(p.ins), outs: pick(p.outs) }]));
+};
 
-test('the studio’s Wiring: each instrument’s ports derived from the connections crossing it, exactly', () => {
+test('the studio’s Wiring: each instrument’s ports derived from the connections crossing it, exactly, and its free ports after them', () => {
   const s = studio();
   const model = wiringModel(s.stack, s.owner, s.stackOf, s.instances, s.connections, s.pins);
   assert.deepEqual(portsText(model), {
@@ -55,8 +58,17 @@ test('the studio’s Wiring: each instrument’s ports derived from the connecti
     'card:mixer': { ins: ['/bus.c_l audio', '/bus.c_r audio', '/bus.a_l audio', '/bus.a_r audio', '/bus.b_l audio', '/bus.b_r audio'], outs: ['/bus.l audio', '/bus.r audio'] },
     'card:master': { ins: ['/dc.in audio', '/dc_r.in audio'], outs: ['/limiter.out audio', '/limiter_r.out audio'] },
   });
+  // Every free port of an instrument after its connected ones (the owner's, 2026-12-02): a spare jack to patch, a cable pulled out plugged back.
+  const free = portsText(model, false);
+  assert.deepEqual(free['card:mixer'], { ins: ['/bus.d_l audio', '/bus.d_r audio'], outs: [] });
+  assert.deepEqual(free['card:master'], { ins: [], outs: [] });
+  assert.deepEqual(free['card:tape-echo'], { ins: [], outs: [] });
+  for (const { ins, outs } of model.ports.values()) for (const list of [ins, outs]) assert.ok(list.findIndex((q) => q.connected === false) === -1 || list.slice(list.findIndex((q) => q.connected === false)).every((q) => q.connected === false), 'free after connected');
+  // Unplugged, the master's output stays as a free jack to plug back.
+  const unplugged = wiringModel(s.stack, s.owner, s.stackOf, s.instances, s.connections.filter((c) => c.from !== '/limiter.out'), s.pins);
+  assert.deepEqual(portsText(unplugged, false)['card:master'].outs, ['/limiter.out audio']);
   // Two outputs of one instrument named alike both say their instance.
-  assert.deepEqual(model.ports.get('card:rhythm-composer').outs.map((p) => p.label), ['drum_a.out', 'drum_b.out']);
+  assert.deepEqual(model.ports.get('card:rhythm-composer').outs.filter((p) => p.connected !== false).map((p) => p.label), ['drum_a.out', 'drum_b.out']);
   // One cable per connection between instruments, of every kind; the edge cable once for the Setup's pin (its fan-out to l and r is the Setup's).
   assert.deepEqual(
     model.cables.map((c) => `${c.from} → ${c.b.edge ? `edge ${c.b.pin}` : c.to} ${c.kind}`),

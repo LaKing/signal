@@ -137,7 +137,9 @@ export function pluggedCable(items, port) {
  * `connections` (`graph.top`'s), `pins` (the Stack's `edgePins`). Returns
  * `{ports: Map(entry → {ins, outs}), cables}`: a port `{id, entry, side,
  * address, label, kind}` per instrument port a connection joins to another
- * instrument of the Stack or to its edge, in connection order; a cable
+ * instrument of the Stack or to its edge, in connection order, then each
+ * free signal port of its instances (no connection names it) with
+ * `connected: false` (2026-12-02: a jack to patch, a cable plugged back); a cable
  * `{id, index, from, to, kind, a: {entry, address} | {edge, pin}, b}` per
  * such connection: `index` its place in `connections`, `edge` set on the
  * end at the Stack's edge (`'in'` or `'out'`, its pin's address).
@@ -182,6 +184,18 @@ export function wiringModel(stack, owner, stackOf, instances = [], connections =
       if (!cables.some((x) => x.a.edge === 'in' && x.a.pin === c.to)) cables.push({ id: `cable edge in ${c.to}`, index: i, from: c.from, to: c.to, kind, a: { edge: 'in', pin: c.to }, b: { entry: b, address: c.to } });
     }
   });
+  // Every free port of an instrument too (the owner's, 2026-12-02: "the connections editable, simply, reliably"): a
+  // signal port of an instance it holds that no connection names, after the connected ones, `connected: false` (a
+  // ring round a black hole), so that a cable pulled out can be plugged back and any spare jack patched.
+  const named = new Set(connections.flatMap((c) => [c.from, c.to]));
+  for (const i of instances) {
+    const entry = entryOf(`/${i.name}.x`);
+    if (!entry) continue;
+    for (const p of i.ports ?? []) {
+      if (named.has(p.address) || (p.direction !== 'in' && p.direction !== 'out')) continue;
+      port(entry, p.direction, p.address, portKind(p)).connected = false;
+    }
+  }
   // Two ports of one instrument and side sharing a name: both say their instance.
   for (const { ins, outs } of ports.values()) {
     for (const list of [ins, outs]) {

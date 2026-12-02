@@ -3414,6 +3414,8 @@ export class SignalPlane extends HTMLElement {
         return this.writePatch([addConnection(a, b)], `${a} → ${b}`);
       }
       const entry = to?.kind === 'box' ? to.entry : to?.kind === 'port' ? to.port.entry : null;
+      // Dropped beside the instruments (the channels, the Stack's edge, past it): what lies outside this Stack, as a list.
+      if (!to || to.kind === 'edge') return this.chooseOutside(source, at);
       if (!entry || entry === source.entry) return this.say('Not connected: drop the cable on another instrument’s input or box');
       if (source.side === 'out') return this.chooseInput(source.address, entry, at);
       return this.chooseOutput(entry, at, (a) => this.writePatch([addConnection(a, source.address)], `${a} → ${source.address}`), source.address);
@@ -3648,6 +3650,25 @@ export class SignalPlane extends HTMLElement {
     const [instance, port] = String(from).replace(/^\//, '').split('.');
     const targets = connectTargets(level, { instance, port, shape }).filter((t) => names.has(t.instance));
     this.openChooser(`Connect ${from} to ${instrumentTitle(entry, this.cards)}:`, targets.map((t) => ({ text: `${t.instance}.${t.port}${t.parameter ? ' (parameter)' : ''}`, act: () => this.writePatch([addConnection(from, `/${t.instance}.${t.port}`)], `${from} → /${t.instance}.${t.port}`) })), at);
+  }
+
+  /**
+   * A Wiring cable from `source` (a port) dropped outside the instruments: a list of what lies outside the focused Stack
+   * and fits, the outputs (audio_out sinks, other Stacks, unstacked instances), each pick one connection (one undo).
+   */
+  chooseOutside(source, at) {
+    const level = this.graph?.top;
+    const outside = (name) => this.model?.stackOf?.get(name) !== this.focused;
+    const [instance, port] = String(source.address).replace(/^\//, '').split('.');
+    if (source.side === 'out') {
+      const shape = portIndex(level?.instances ?? []).get(source.address)?.port?.shape ?? 'signal';
+      const targets = connectTargets(level, { instance, port, shape }).filter((t) => outside(t.instance) && !t.parameter);
+      return this.openChooser(`Connect ${source.address} outside the Stack to:`, targets.map((t) => ({ text: `${t.instance}.${t.port}`, act: () => this.writePatch([addConnection(source.address, `/${t.instance}.${t.port}`)], `${source.address} → /${t.instance}.${t.port}`) })), at);
+    }
+    const wanted = portIndex(level?.instances ?? []).get(source.address)?.port?.shape ?? 'signal';
+    const shapeOf = (shape) => (shape && typeof shape === 'object' ? 'vector' : shape);
+    const outs = (level?.instances ?? []).filter((i) => outside(i.name)).flatMap((i) => (i.ports ?? []).filter((p) => p.direction === 'out' && shapeOf(p.shape) === shapeOf(wanted)).map((p) => p.address));
+    return this.openChooser(`Into ${source.address} from outside the Stack:`, outs.map((a) => ({ text: a.replace(/^\//, ''), act: () => this.writePatch([addConnection(a, source.address)], `${a} → ${source.address}`) })), at);
   }
 
   chooseOutput(entry, at, pick, into = '') {
