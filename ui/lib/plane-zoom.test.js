@@ -7,7 +7,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTROL_BAND, ENGINE_BAND, ENGINE_GAP, FOCUS_BAND, LIFT, MARGIN_PX, depthOf, splitDepth, MAX_R, MIN_R, SURROUND, WIRING_BAND, bandShare, clampScroll, engineBand, fitAll, fitScale, fitWidth, instrumentAt, levelOf, opensAt, planeFades, reachesFit, screenRect, scrollStack, toPlane, toScreen, zoomAbout, zoomStep } from './plane-zoom.js';
+import { CONTROL_BAND, ENGINE_BAND, ENGINE_GAP, FOCUS_BAND, LIFT, MARGIN_PX, depthOf, edgeScroll, splitDepth, MAX_R, MIN_R, SURROUND, WIRING_BAND, bandShare, clampScroll, engineBand, fitAll, fitScale, fitWidth, instrumentAt, levelOf, opensAt, planeFades, reachesFit, screenRect, scrollStack, toPlane, toScreen, zoomAbout, zoomStep } from './plane-zoom.js';
 
 const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≈ ${b}`);
 
@@ -250,4 +250,14 @@ test('the depth: the lift at the fit, then the scale; continuous and monotonic b
     prev = back;
   }
   assert.equal(depthOf(0.8, LIFT), 0.8, 'no lift below the fit');
+});
+
+test('a cable dragged near the stage’s edge scrolls towards what lies past it, faster nearer the edge, not at all inside', () => {
+  const stage = { w: 1000, h: 800 };
+  assert.deepEqual(edgeScroll({ x: 500, y: 400 }, stage, 0.1), { dx: 0, dy: 0 });
+  const near = edgeScroll({ x: 990, y: 400 }, stage, 0.1);
+  const nearer = edgeScroll({ x: 999, y: 400 }, stage, 0.1);
+  assert.ok(near.dx < 0 && nearer.dx < near.dx && near.dy === 0, 'the plane moves left, so its right comes on stage');
+  assert.ok(edgeScroll({ x: 500, y: 2 }, stage, 0.1).dy > 0);
+  assert.equal(edgeScroll({ x: -400, y: 400 }, stage, 0.1).dx, 90, 'past the edge: the full speed, no more');
 });

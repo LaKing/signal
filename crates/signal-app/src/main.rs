@@ -68,11 +68,11 @@ use signal_app::setup::{Setup, setup_path};
 use signal_app::state::Backend;
 use signal_app::window::{
     ExitPlan, HELP_MENU, MENU_BAR, MenuAction, MenuItem, NATIVE_MENU_SCRIPT, Prompt, QuitRoute,
-    REVERT_BUTTONS, REVERT_INFORMATIVE, RevertPlan, RevertPrompt, SETTINGS_TITLE, WINDOW_MENU,
-    answer, asks, can_revert, default_save_name, dropped, exit_plan, may_navigate, menu_chords,
-    origin_of, page_url, panel_page_url, prompt_buttons, prompt_informative, prompt_text,
-    revert_plan, revert_text, save_target, settings_path, view_path, view_title, window_of,
-    window_title,
+    RESET_BUTTONS, RESET_INFORMATIVE, RESET_TEXT, REVERT_BUTTONS, REVERT_INFORMATIVE, RevertPlan,
+    RevertPrompt, SETTINGS_TITLE, WINDOW_MENU, answer, asks, can_revert, default_save_name,
+    dropped, exit_plan, may_navigate, menu_chords, origin_of, page_url, panel_page_url,
+    prompt_buttons, prompt_informative, prompt_text, revert_plan, revert_text, save_target,
+    settings_path, view_path, view_title, window_of, window_title,
 };
 use signal_ui::document::open_root;
 use signal_ui::keys::{Keys, keys_path};
@@ -135,6 +135,8 @@ enum Asked {
     Open(PathBuf),
     /// "Revert to Saved?".
     Revert,
+    /// "Reset the window layout?".
+    ResetLayout,
     /// "Signal's engine stopped": Quit, or stay to look.
     Stopped,
     /// "Open which project?": the includes' paths, in button order.
@@ -1403,6 +1405,12 @@ fn main() -> ExitCode {
                         revert_answered(server, &mut windows, target, &proxy, answer);
                         None
                     }
+                    (Asked::ResetLayout, _) => {
+                        if index == Some(1) {
+                            reset_layout(server.as_ref(), &mut windows, target, &proxy);
+                        }
+                        None
+                    }
                     (Asked::Include(paths), Some(server)) => {
                         if let Some(path) = index.and_then(|i| paths.get(i)) {
                             open_project(server, &mut windows, target, &proxy, path);
@@ -1446,18 +1454,8 @@ fn main() -> ExitCode {
                 windows.open_settings(target, &proxy, true);
                 None
             }
-            // Everything back on one main window on the main screen; the
-            // key's entry is removed.
             Event::UserEvent(UserEvent::Menu(MenuAction::ResetLayout)) => {
-                let layout = default_layout(&windows.screens, windows.size);
-                windows.apply(target, &proxy, &layout);
-                if let (Some(server), Some(dir)) = (server.as_ref(), windows.dir.clone()) {
-                    let key = windows.screens.key.clone();
-                    let edit = Box::new(move |text: &str| write_layout(text, &key, None));
-                    if let Err(message) = server.write_windows(&dir, edit) {
-                        eprintln!("signal-app: {message}");
-                    }
-                }
+                windows.ask(&proxy, reset_alert(), Asked::ResetLayout);
                 None
             }
             // Open…: the system's chooser; a choice opens as a drop does, a
@@ -1780,6 +1778,35 @@ fn revert_alert(name: &str) -> Option<Retained<NSAlert>> {
         added.setHasDestructiveAction(button.destructive());
     }
     Some(alert)
+}
+
+/// "Reset the window layout?" as a native alert, Cancel (Escape) first and
+/// Reset marked destructive without a key; None off the main thread.
+fn reset_alert() -> Option<Retained<NSAlert>> {
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(RESET_TEXT));
+    alert.setInformativeText(&NSString::from_str(RESET_INFORMATIVE));
+    for (i, label) in RESET_BUTTONS.iter().enumerate() {
+        let added = alert.addButtonWithTitle(&NSString::from_str(label));
+        added.setKeyEquivalent(&NSString::from_str(if i == 0 { "\u{1b}" } else { "" }));
+        added.setHasDestructiveAction(i == 1);
+    }
+    Some(alert)
+}
+
+/// Everything back on one main window on the main screen; the screen
+/// configuration's entry in `ui/windows.toml` is removed.
+fn reset_layout(server: Option<&AppServer>, windows: &mut Windows, target: &Target, proxy: &Proxy) {
+    let layout = default_layout(&windows.screens, windows.size);
+    windows.apply(target, proxy, &layout);
+    if let (Some(server), Some(dir)) = (server, windows.dir.clone()) {
+        let key = windows.screens.key.clone();
+        let edit = Box::new(move |text: &str| write_layout(text, &key, None));
+        if let Err(message) = server.write_windows(&dir, edit) {
+            eprintln!("signal-app: {message}");
+        }
+    }
 }
 
 /// Save As… to `file`, chosen in the system's save panel with `<project

@@ -78,7 +78,7 @@ import { badgeText, behind, parentPath, resolver, splitAddress, startOf, trace, 
 import { moduleInfo, projectKey } from '../lib/schematic-palette.js';
 import { allOf, deletePlan, dragGroup, groupControls, has, hitKey, inside, marqueeStarts, moveMessages, reselectAll, toggled, traceTarget, union } from '../lib/schematic-select.js';
 import { formatFixed } from '../lib/format.js';
-import { HEADER, PARAMS, addPinAt, dragPosition, insideKey, layout } from '../lib/schematic-layout.js';
+import { HEADER, PARAMS, addPinAt, dragPosition, insideKey, layout, resetInverse } from '../lib/schematic-layout.js';
 import { dieSignature, relayout, structureKey } from '../lib/board-memo.js';
 import { pinKey, sceneTones } from '../lib/board-tone.js';
 import { portNet, wireNet } from '../lib/board-net.js';
@@ -253,6 +253,7 @@ svg.shown-flash .selected, svg.shown-flash .halo, svg.shown-flash .ring { animat
 .crumbs > button:last-child { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; }
 .crumbs > .cut { flex: none; padding: 0 2px; color: var(--signal-muted, #8a93a3); }
 button { font: inherit; color: inherit; background: var(--signal-knob, #262b34); border: 1px solid var(--signal-knob-edge, #3a414d); border-radius: 4px; padding: 2px 8px; }
+.message button { pointer-events: auto; margin-left: 8px; }
 .message { position: absolute; left: 8px; bottom: 8px; color: var(--signal-muted, #8a93a3); pointer-events: none; }
 svg.stale { opacity: 0.4; filter: grayscale(1); }
 .diagnostics { position: absolute; left: 8px; right: 8px; bottom: 28px; max-height: 40%; overflow: hidden; visibility: hidden; padding: 6px 8px;
@@ -2784,8 +2785,28 @@ export class SignalSchematic extends HTMLElement {
       this.schedule();
       return;
     }
-    const message = named(level === null ? { type: 'schematic.reset' } : { type: 'schematic.reset', level }, graphGeneration(this.graph));
-    this.connection?.request?.(message).catch((error) => this.say(`Not reset: ${error.message}`));
+    const generation = graphGeneration(this.graph);
+    const back = resetInverse(this.graph, level);
+    const message = named(level === null ? { type: 'schematic.reset' } : { type: 'schematic.reset', level }, generation);
+    this.connection?.request?.(message).then(
+      () => {
+        if (!back.length) return;
+        // The way back, until something else is said: the positions written again as they were.
+        this.say('Layout reset.');
+        const button = html('button', { type: 'button', textContent: 'Put back' });
+        button.addEventListener('click', async () => {
+          this.say('');
+          try {
+            for (const move of back) await this.connection.request(named(move, generation));
+            this.say('Layout put back');
+          } catch (error) {
+            this.say(`Not put back: ${error.message}`);
+          }
+        });
+        this.message.append(button);
+      },
+      (error) => this.say(`Not reset: ${error.message}`),
+    );
   }
 
   // The selection and the sidebar.

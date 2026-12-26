@@ -266,6 +266,30 @@ export function writePlane(plane) {
   return `${lines.join('\n')}\n`;
 }
 
+/** `plane`'s Stacks as `writePlane` takes them, a copy of their own. */
+export function stacksOf(plane) {
+  return (plane?.stacks ?? []).map((s) => ({ name: s.name, at: s.at ?? null, width: s.width, instruments: [...s.instruments] }));
+}
+
+/** `plane` without the Stack `name`, or null: a Stack with instruments, or the last one, stays. */
+export function withoutStack(plane, name) {
+  const stacks = stacksOf(plane);
+  const stack = stacks.find((s) => s.name === name);
+  if (!stack || stack.instruments.length || stacks.length < 2) return null;
+  return { schema_version: plane.schema_version ?? PLANE_SCHEMA, stacks: stacks.filter((s) => s !== stack) };
+}
+
+/** `plane` with instrument `entry` moved to the end of Stack `to`, or null when it is there already or either is unknown. */
+export function withInstrumentIn(plane, entry, to) {
+  const stacks = stacksOf(plane);
+  const from = stacks.find((s) => s.instruments.includes(entry));
+  const into = stacks.find((s) => s.name === to);
+  if (!from || !into || from === into) return null;
+  from.instruments = from.instruments.filter((e) => e !== entry);
+  into.instruments.push(entry);
+  return { schema_version: plane.schema_version ?? PLANE_SCHEMA, stacks };
+}
+
 /**
  * The plane derived without a file (ADR 0051 §4): one primary Stack of the
  * panel's cards (`panelCards`, with their `entry`: `withEntries`) in panel

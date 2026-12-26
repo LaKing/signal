@@ -247,6 +247,23 @@ export function zoomAbout(view, factor, at, fit = null, maxR = MAX_R) {
   return { k, x: at.x - (at.x - view.x) * f, y: at.y - (at.y - view.y) * f };
 }
 
+/** How near the stage's edge a drag scrolls it (px), and how fast right at the edge (px a second). */
+export const EDGE_PX = 48;
+export const EDGE_SPEED = 900;
+
+/**
+ * How far the plane moves in `seconds` under a cable dragged to `at` (screen px) on the stage `viewport`: nothing inside, towards what
+ * lies past an edge within EDGE_PX of it, the faster the nearer; `{dx, dy}` for `panBy`.
+ */
+export function edgeScroll(at, viewport, seconds) {
+  const one = (p, size) => {
+    const reach = Math.min(EDGE_PX, size / 4);
+    const deep = p < reach ? (reach - p) / reach : p > size - reach ? -(p - size + reach) / reach : 0;
+    return Math.max(-1, Math.min(1, deep)) * EDGE_SPEED * seconds;
+  };
+  return { dx: one(at.x, viewport.w), dy: one(at.y, viewport.h) };
+}
+
 /** `view` moved by `dx`, `dy` screen px. */
 export function panBy(view, dx, dy) {
   return { ...view, x: view.x + dx, y: view.y + dy };

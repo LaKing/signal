@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { generatedTree, parseContent } from './panel-tree.js';
 import { defaultPanel } from './panel.js';
-import { CARD_PREFIX, PRIMARY, STACK_PU, canonicalEntry, cardSlug, checkPlane, derivePlane, panelCards, parsePlane, planeOf, withEntries, writePlane } from './plane-file.js';
+import { CARD_PREFIX, PRIMARY, STACK_PU, canonicalEntry, cardSlug, checkPlane, derivePlane, panelCards, parsePlane, planeOf, withEntries, withInstrumentIn, withoutStack, writePlane } from './plane-file.js';
 
 const root = new URL('../../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -181,4 +181,18 @@ test('an include is an instrument named by its key', () => {
     ['plane.toml: "card:include-drums" names no card of ui/main.html (cards: mixer)'],
     'the include by its key; its card is no card of the panel',
   );
+});
+
+test('an empty Stack is taken away again and an instrument moved between Stacks and back: the file is the same bytes', () => {
+  const one = { schema_version: 1, stacks: [{ name: 'primary', at: [0, 0], width: 160, instruments: ['card:a', 'b'] }] };
+  const two = { schema_version: 1, stacks: [...one.stacks, { name: 'stack_2', at: [200, 0], width: 160, instruments: [] }] };
+  assert.equal(writePlane(withoutStack(two, 'stack_2')), writePlane(one));
+  assert.equal(withoutStack(two, 'primary'), null, 'a Stack with instruments stays');
+  assert.equal(withoutStack({ stacks: [{ name: 'only', instruments: [] }] }, 'only'), null, 'the last Stack stays');
+  const moved = withInstrumentIn(two, 'b', 'stack_2');
+  assert.deepEqual(moved.stacks.map((s) => s.instruments), [['card:a'], ['b']]);
+  assert.deepEqual(two.stacks[1].instruments, [], 'the plane given is not changed');
+  assert.equal(writePlane(withInstrumentIn(moved, 'b', 'primary')), writePlane(two));
+  assert.equal(withInstrumentIn(two, 'b', 'primary'), null);
+  assert.equal(withInstrumentIn(two, 'nobody', 'stack_2'), null);
 });

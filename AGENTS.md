@@ -21,6 +21,7 @@ If `cargo` is not on PATH (Homebrew rustup), prefix with `PATH=/opt/homebrew/opt
 cargo fmt --all --check                                          # formatting (CI)
 cargo clippy --workspace --all-targets --offline -- -D warnings  # lints as errors (CI)
 cargo test --workspace --offline                                 # tests (CI uses cargo nextest run --workspace)
+node scripts/browser-edits.mjs [target/release/signal]           # the plane's edits and their ways back in headless Chrome (a workspace test runs it)
 scripts/version.sh                                               # the version this commit builds
 node scripts/third-party-notices.mjs                             # rewrite THIRD-PARTY-NOTICES.md after a Cargo.lock change
 scripts/release.sh --out DIR                                     # the release assets (ADR 0031; CI runs it on v* tags)

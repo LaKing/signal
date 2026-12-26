@@ -662,6 +662,15 @@ pub fn revert_text(name: &str) -> String {
     format!("Revert to the last saved version of {name}?")
 }
 
+/// Reset Layout's question: the arrangement of windows it lets go has no
+/// other way back.
+pub const RESET_TEXT: &str = "Reset the window layout?";
+/// Reset Layout's smaller text.
+pub const RESET_INFORMATIVE: &str =
+    "The windows saved for these screens close, and one main window stays. This cannot be undone.";
+/// Reset Layout's buttons, Cancel first.
+pub const RESET_BUTTONS: [&str; 2] = ["Cancel", "Reset"];
+
 /// The revert prompt's informative text.
 pub const REVERT_INFORMATIVE: &str = "Your changes since then are lost.";
 

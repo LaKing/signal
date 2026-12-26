@@ -340,6 +340,22 @@ export function laneY(bottom, lane) {
 }
 
 /**
+ * The `schematic.move` messages that put back what a reset of `level` (null: every level) takes from `graph`'s stored positions:
+ * one per level, of the instances the level still has.
+ */
+export function resetInverse(graph, level) {
+  const stored = graph?.layout?.positions ?? {};
+  const names = (path) => new Set(((path === '' ? graph?.top : graph?.composites?.[path])?.instances ?? []).map((i) => i.name));
+  const out = [];
+  for (const path of level === null ? Object.keys(stored) : [level]) {
+    const known = names(path);
+    const moves = Object.entries(stored[path] ?? {}).filter(([name]) => known.has(name)).map(([instance, at]) => ({ instance, x: at.x, y: at.y }));
+    if (moves.length) out.push({ type: 'schematic.move', level: path, moves });
+  }
+  return out;
+}
+
+/**
  * The layout of `level` with the stored `positions` (`{instance: {x, y}}`)
  * of its instances: `{nodes, wires, bounds}`. Nodes carry their box (`x`,
  * `y`, `w`, `h`), `layer`, `pinned` and their pins (`ins` left, `outs`

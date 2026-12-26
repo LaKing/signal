@@ -77,12 +77,12 @@ import { graphGeneration, named } from '../lib/opening.js';
 import { defaultPanel } from '../lib/panel.js';
 import { faceAttribute, rootRules, stylesheets } from '../lib/schematic-face.js';
 import { GUTTER, PU, parsePlace, parsePlate } from '../lib/plate.js';
-import { PLANE_FILE, cardOfEntry, entryOf, isCardEntry, panelCards, planeOf, withEntries, writePlane } from '../lib/plane-file.js';
+import { PLANE_FILE, cardOfEntry, entryOf, isCardEntry, panelCards, planeOf, stacksOf, withEntries, withInstrumentIn, withoutStack, writePlane } from '../lib/plane-file.js';
 import { assignInstruments, edgePins, hasPart, instanceOf, instrumentTitle, makeInstrumentOp, roleEndpoints, stackMembers } from '../lib/plane-instruments.js';
 import { absentInputBoxes, cableDrop, clockBadge, deviceEntry, keepOrder, channelSummary, endpointLabel, peripherals, playbackPortOf, setupCables, throughCables } from '../lib/plane-peripherals.js';
 import { BOX_PU, OTHERS_PU, TEXT, TRAY_LINE_PU, capChars, boxPorts, cablePath, othersBoxes, pinPlaces, planeLayout, stackLayout, textSize, textSizes } from '../lib/plane-layout.js';
 import { NOT_CONTROLS, READERS, bindList, fitText } from '../lib/schematic-controls.js';
-import { CONTROL_BAND, ENGINE_BAND, FOCUS_BAND, LIFT, MARGIN_PX, WIRING_BAND, depthOf, engineBand, fitAll, fitScale, fitWidth, instrumentAt, levelOf, panBy, planeFades, reachesFit, scrollStack, splitDepth, toPlane, toScreen, zoomAbout, zoomStep } from '../lib/plane-zoom.js';
+import { CONTROL_BAND, ENGINE_BAND, FOCUS_BAND, LIFT, MARGIN_PX, WIRING_BAND, depthOf, edgeScroll, engineBand, fitAll, fitScale, fitWidth, instrumentAt, levelOf, panBy, planeFades, reachesFit, scrollStack, splitDepth, toPlane, toScreen, zoomAbout, zoomStep } from '../lib/plane-zoom.js';
 import { WIRING_TEXT, cableConnections, edgeCableMoves, pluggedCable, polylinePath, portIndex, wiringLayout, wiringModel } from '../lib/plane-wiring.js';
 import { automations, controlLayout, engineOf, innerAddress } from '../lib/plane-control.js';
 import { packageOf } from '../lib/plane-package.js';
@@ -297,6 +297,11 @@ svg.wiring text, svg.control text, svg.engine text { font-family: -apple-system,
 .pkg-param { fill: var(--signal-effective, #ffb74d); stroke: var(--signal-board-bg, #0e1014); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .pkg-auto { fill: #b39ddb; stroke: var(--signal-board-bg, #0e1014); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .pkg-pin.selected { stroke: var(--signal-focus, #5aa9ff); stroke-width: 4; }
+/* A free pin is quiet until its instrument is under the pointer or selected, or a cable is being drawn: 31 of a rack's 48 pins are free (2026-12-26). */
+.pkg-wiring .pkg-pin:not(.connected):not(.selected) { opacity: 0.25; }
+.pkg-wiring .pkg-pin-label.free { opacity: 0; }
+.near .pkg-pin:not(.connected), .cabling .pkg-pin:not(.connected), .near .pkg-pin-label.free, .cabling .pkg-pin-label.free { opacity: 1; }
+.pin-tag { position: absolute; z-index: 5; pointer-events: none; padding: 2px 7px; border-radius: 4px; background: #0e1014e6; border: 1px solid #3a414d; color: var(--signal-fg, #d6dbe4); font-size: 12px; white-space: nowrap; }
 .pkg-pin-label { fill: var(--signal-fg, #d6dbe4); font-size: var(--w-port, 12px); pointer-events: none; }
 .pkg-control .pkg-pin-label { font-size: 9px; fill: var(--signal-muted, #8a93a3); }
 .w-box.selected { stroke: var(--signal-focus, #5aa9ff); stroke-width: 2.5; }
@@ -1753,7 +1758,7 @@ export class SignalPlane extends HTMLElement {
       pins.set(p.id, dot);
       dot.netAddress = p.address;
       marks.push(dot);
-      labels.append(svg('text', { class: 'pkg-pin-label', x: p.side === 'in' ? p.x + 2 * radius : p.x - 2 * radius, y: p.y + 4, 'text-anchor': p.side === 'in' ? 'start' : 'end', ...small }, p.label));
+      labels.append(svg('text', { class: p.connected === false ? 'pkg-pin-label free' : 'pkg-pin-label', x: p.side === 'in' ? p.x + 2 * radius : p.x - 2 * radius, y: p.y + 4, 'text-anchor': p.side === 'in' ? 'start' : 'end', ...small }, p.label));
     }
     // Its control pins at every layer (the owner's, 2026-11-04): the bound parameters on its connector, the automation
     // sources under its outputs. The Control layer draws its own over them, with its legs and wires and their hit tests.
@@ -1846,6 +1851,63 @@ export class SignalPlane extends HTMLElement {
     s.wiringElements = elements;
     s.wiringShown = null;
     this.markSelection();
+    this.markNear();
+  }
+
+  /** The instruments whose free pins show: the one under the pointer and the selected one. */
+  markNear() {
+    const s = this.stacks.get(this.focused);
+    const selected = this.selection?.kind === 'instrument' ? this.selection.entry : this.selection?.kind === 'port' ? s?.wiringItems?.find((i) => i.kind === 'port' && i.port.address === this.selection.address)?.port.entry : null;
+    for (const [entry, groups] of s?.wiringGroups ?? []) for (const g of groups) g.classList?.toggle('near', entry === this.nearEntry || entry === selected);
+    s?.wiringSvg?.classList?.toggle('cabling', Boolean(this.gesture?.moved));
+  }
+
+  /** What the pointer is over at the Wiring level, when nothing is dragged: its instrument's free pins shown, a pin named beside it. */
+  hover(event) {
+    const at = this.point(event);
+    const over = this.editedLevel() === 'wiring' && !this.overEditor(event) && !event.composedPath().includes(this.bar) ? this.hitAt(at) : null;
+    const entry = over?.kind === 'box' ? over.entry : over?.kind === 'port' ? over.port.entry : null;
+    if (entry !== this.nearEntry) {
+      this.nearEntry = entry;
+      this.markNear();
+    }
+    this.pinTag(over?.kind === 'port' ? over.port : null, at);
+  }
+
+  /** The name of `port` beside the pointer (`at`), in screen px: readable at every zoom; null takes it away. */
+  pinTag(port, at) {
+    if (!port) {
+      this.tag?.remove();
+      this.tag = null;
+      return;
+    }
+    if (!this.tag) {
+      this.tag = html('div', { className: 'pin-tag' });
+      this.stage.append(this.tag);
+    }
+    const text = `${port.address} (${port.kind} ${port.side === 'in' ? 'input' : 'output'})`;
+    if (this.tag.textContent !== text) this.tag.textContent = text;
+    this.tag.style.left = `${Math.max(8, Math.min(at.x + 14, this.viewport.w - this.tag.offsetWidth - 8))}px`;
+    this.tag.style.top = `${Math.max(8, Math.min(at.y + 16, this.viewport.h - this.tag.offsetHeight - 8))}px`;
+  }
+
+  /** While a cable is dragged near the stage's edge the plane scrolls under it: the far end of a cable need not be on the stage. */
+  scrollAtEdge(at) {
+    this.edgeAt = at;
+    if (this.edgeFrame || !globalThis.requestAnimationFrame) return;
+    let last = performance.now();
+    const step = (now) => {
+      this.edgeFrame = null;
+      if (!this.gesture?.moved && !this.cableDrag?.moved) return;
+      const { dx, dy } = edgeScroll(this.edgeAt, this.viewport, Math.min(0.05, Math.max(0, now - last) / 1000));
+      last = now;
+      if (dx || dy) {
+        this.setView(panBy(this.view, dx, dy));
+        this.dragged(this.edgeAt);
+      }
+      this.edgeFrame = requestAnimationFrame(step);
+    };
+    this.edgeFrame = requestAnimationFrame(step);
   }
 
   renderWiring(fades) {
@@ -2681,11 +2743,33 @@ export class SignalPlane extends HTMLElement {
     while (names.has(`stack_${n}`)) n++;
     const name = `stack_${n}`;
     const width = plane.stacks[0]?.width ?? 160;
-    const stacks = plane.stacks.map((s) => ({ name: s.name, at: s.at ?? null, width: s.width, instruments: [...s.instruments] }));
+    const stacks = stacksOf(plane);
     stacks.push({ name, at: [Math.round(at.x / PU), Math.round(at.y / PU)], width, instruments: [] });
-    const op = { op: 'panel.restore', file: PLANE_FILE, text: writePlane({ schema_version: plane.schema_version ?? 1, stacks }) };
+    this.writeStacks({ schema_version: plane.schema_version ?? 1, stacks }, `Stack ${name} created`);
+  }
+
+  /** ui/plane.toml written as `plane` in one patch (`panel.restore` of the file: one undo), then said (`what`). */
+  writeStacks(plane, what) {
+    const op = { op: 'panel.restore', file: PLANE_FILE, text: writePlane(plane) };
     if (this.planeText !== null && this.planeText !== undefined) op.was = this.planeText;
-    this.writePatch([op], `Stack ${name}`).then((written) => written && this.say(`Stack ${name} created (ui/plane.toml)`));
+    return this.writePatch([op], what).then((written) => written && this.say(`${what} (ui/plane.toml)`));
+  }
+
+  /** An empty Stack taken off the plane; one with instruments stays until they are moved to another. */
+  removeStack(name) {
+    const plane = withoutStack(this.model?.plane, name);
+    if (!plane) return this.say(`Not removed: move the instruments of ${name} to another Stack first`);
+    if (this.focused === name) {
+      this.focused = plane.stacks[0].name;
+      this.barKey = null;
+    }
+    return this.writeStacks(plane, `Stack ${name} removed`);
+  }
+
+  /** Instrument `entry` moved to the end of Stack `to`; its cables stay. */
+  moveToStack(entry, to) {
+    const plane = withInstrumentIn(this.model?.plane, entry, to);
+    return plane ? this.writeStacks(plane, `${instrumentTitle(entry, this.cards)} moved to ${to}`) : this.say('Not moved: it is already there');
   }
 
   /** The zoom lock on or off (its button, a double right click). */
@@ -3000,7 +3084,17 @@ export class SignalPlane extends HTMLElement {
     }
     shows.push({ id: 'show-stack', label: 'Show Stack' });
     if (this.model && !this.model.derived && (level === 'stack' || level === 'wiring')) shows.push({ id: 'export-stack', label: 'Save Stack as Project…' });
+    // The way back of Create new Stack, and an instrument's way between Stacks (2026-12-26).
+    const others = (this.model?.plane?.stacks ?? []).filter((x) => x.name !== name);
+    if (!this.model?.derived && others.length && (level === 'stack' || level === 'setup')) {
+      const own = this.model.plane.stacks.find((x) => x.name === name);
+      if (own?.instruments.includes(entry)) for (const x of others) shows.push({ id: `to-stack ${x.name}`, label: `Move to Stack ${x.name}` });
+      const full = Boolean(own?.instruments.length);
+      shows.push({ id: 'remove-stack', label: 'Remove Stack', disabled: full, ...(full ? { title: 'Move its instruments to another Stack first' } : {}) });
+    }
     const show = (id) => {
+      if (id === 'remove-stack') return this.removeStack(name), true;
+      if (id.startsWith('to-stack ')) return this.moveToStack(entry, id.slice('to-stack '.length)), true;
       if (id === 'show-chip') return this.showChip(chip), true;
       if (id === 'add-module') return this.openAddModule(hit), true;
       if (id === 'remove') return this.writeEngine(removeOps(hit)).then((ok) => ok && this.selection?.kind === 'engine' && this.selection.item.key === hit.key && this.select(null)), true;
@@ -3141,20 +3235,23 @@ export class SignalPlane extends HTMLElement {
       const at = this.point(event);
       if (!this.cableDrag.moved && Math.hypot(at.x - this.cableDrag.start.x, at.y - this.cableDrag.start.y) < 3) return;
       this.cableDrag.moved = true;
-      this.dragSetupCable(toPlane(this.view, at));
+      this.dragged(at);
+      this.scrollAtEdge(at);
       return;
     }
     if (this.gesture && event.pointerId === this.gesture.id) {
       const at = this.point(event);
       if (!this.gesture.moved && Math.hypot(at.x - this.gesture.start.x, at.y - this.gesture.start.y) < 3) return;
       if (!this.gesture.moved) this.stage.setPointerCapture?.(event.pointerId);
-      this.gesture.moved = true;
-      // A wire's end grabbed: the rubber from its other end, which stays.
-      const g = this.gesture;
-      this.drawRubber(g.end ? (g.end === 'from' ? g.hit.points.at(-1) : g.hit.points[0]) : g.hit, at);
-      this.drawHint(this.dropHint(g, this.hitAt(at), at));
+      if (!this.gesture.moved) {
+        this.gesture.moved = true;
+        this.markNear();
+      }
+      this.dragged(at);
+      this.scrollAtEdge(at);
       return;
     }
+    if (!this.drag && !event.buttons) return this.hover(event);
     if (!this.drag || event.pointerId !== this.drag.id) return;
     const at = this.point(event);
     const dx = at.x - this.drag.last.x;
@@ -3172,6 +3269,18 @@ export class SignalPlane extends HTMLElement {
     else this.setView(panBy(this.view, dx, dy));
   }
 
+  /** The cable being dragged drawn to the pointer at `at` (screen px), and where it would land. */
+  dragged(at) {
+    if (this.cableDrag) return this.dragSetupCable(toPlane(this.view, at));
+    // A wire's end grabbed: the rubber from its other end, which stays.
+    const g = this.gesture;
+    if (!g) return;
+    this.drawRubber(g.end ? (g.end === 'from' ? g.hit.points.at(-1) : g.hit.points[0]) : g.hit, at);
+    const to = this.hitAt(at);
+    this.drawHint(this.dropHint(g, to, at));
+    this.pinTag(to?.level === 'wiring' && to.kind === 'port' ? to.port : null, at);
+  }
+
   pointerUp(event) {
     if (this.cableDrag && event.pointerId === this.cableDrag.id) {
       this.stage.releasePointerCapture?.(event.pointerId);
@@ -3183,6 +3292,8 @@ export class SignalPlane extends HTMLElement {
       this.gesture = null;
       this.stage.releasePointerCapture?.(event.pointerId);
       this.clearRubber();
+      this.pinTag(null);
+      this.markNear();
       const at = this.point(event);
       if (gesture.moved && gesture.end) this.dropWireEnd(gesture.hit, gesture.end, at);
       else if (gesture.moved) this.dropCable(gesture.hit, at);
@@ -3225,6 +3336,20 @@ export class SignalPlane extends HTMLElement {
     if (hit.kind === 'e-bind') return this.dropBindLeg(hit, to, at);
     // A Wiring cable's end dropped where nothing is: pulled out, every connection it stands for removed (one undo).
     if (hit.kind === 'cable' && !to) return this.unplugCable(hit.cable);
+    // On an instrument: which of its pins that fit, by name.
+    if (hit.kind === 'cable' && to?.kind === 'box') return this.chooseEnd(hit, end, to.entry, at);
+    return this.moveWireEnd(hit, end, to, at);
+  }
+
+  /** `dropWireEnd` of a Wiring cable on instrument `entry`: a list of its pins the end fits, each pick moves it there. */
+  chooseEnd(hit, end, entry, at) {
+    const item = (address, side) => ({ level: 'wiring', kind: 'port', port: { address, side, entry } });
+    if (end === 'from') return this.chooseOutput(entry, at, (a) => this.moveWireEnd(hit, end, item(a, 'out'), at), hit.cable.to);
+    return this.chooseInput(hit.cable.from, entry, at, (a) => this.moveWireEnd(hit, end, item(a, 'in'), at));
+  }
+
+  /** A wire's end moved onto `to` (`dropWireEnd`). */
+  moveWireEnd(hit, end, to, at) {
     if (hit.kind === 'cable' && (hit.cable.a.edge || hit.cable.b.edge)) return this.dropEdgeCable(hit.cable, to);
     const old = hit.kind === 'cable' ? hit.cable : hit.auto;
     let from = old.from;
@@ -3257,7 +3382,7 @@ export class SignalPlane extends HTMLElement {
     if (!control) return this.say(`Not bound: no control of this instrument binds ${hit.address}`);
     const bind = (address) => {
       this.opened = hit.entry;
-      return this.rebind(control, address);
+      return this.rebind(control, address, hit.address);
     };
     if (to?.kind === 'e-pin' && to.parameter && !to.prefix) return bind(to.address);
     if (to?.kind === 'e-card' && !to.prefix) {
@@ -3351,7 +3476,7 @@ export class SignalPlane extends HTMLElement {
     const hit = g.hit;
     if (g.end) {
       const want = g.end === 'from' ? 'out' : 'in';
-      if (hit.kind === 'cable') return to?.kind === 'port' && to.port.side === want ? point(to) : null;
+      if (hit.kind === 'cable') return to?.kind === 'port' && to.port.side === want ? point(to) : to?.kind === 'box' ? box(to) : null;
       if (hit.kind === 'auto') return g.end === 'to' ? control() : to?.kind === 'auto-pin' || to?.kind === 'external' ? point(to) : null;
       // ADR 0054: an input that takes a connection already is no target (but the wire's own end), nor inside a chip a
       // parameter an export sets (a control and a connection never both; the patch refuses it, `fan-in`).
@@ -3643,13 +3768,13 @@ export class SignalPlane extends HTMLElement {
 
   // Choosers: a small list at the pointer, one patch on a pick.
 
-  chooseInput(from, entry, at) {
+  chooseInput(from, entry, at, pick = (a) => this.writePatch([addConnection(from, a)], `${from} → ${a}`)) {
     const level = this.graph?.top;
     const names = new Set(engineOf(entry, this.model.owner));
     const shape = portIndex(level?.instances ?? []).get(from)?.port?.shape ?? 'signal';
     const [instance, port] = String(from).replace(/^\//, '').split('.');
     const targets = connectTargets(level, { instance, port, shape }).filter((t) => names.has(t.instance));
-    this.openChooser(`Connect ${from} to ${instrumentTitle(entry, this.cards)}:`, targets.map((t) => ({ text: `${t.instance}.${t.port}${t.parameter ? ' (parameter)' : ''}`, act: () => this.writePatch([addConnection(from, `/${t.instance}.${t.port}`)], `${from} → /${t.instance}.${t.port}`) })), at);
+    this.openChooser(`Connect ${from} to ${instrumentTitle(entry, this.cards)}:`, targets.map((t) => ({ text: `${t.instance}.${t.port}${t.parameter ? ' (parameter)' : ''}`, act: () => pick(`/${t.instance}.${t.port}`) })), at);
   }
 
   /**
@@ -3748,9 +3873,13 @@ export class SignalPlane extends HTMLElement {
     );
   }
 
-  /** Control `control` bound to `address` instead (`panel.write` of the panel with that one attribute changed). */
-  async rebind(control, address) {
-    if (control.binds.length === 1 && control.binds[0] === address) return;
+  /** Control `control` bound to `address` instead of `was` (`panel.write` of the panel with that one attribute changed). */
+  async rebind(control, address, was = control.binds.length === 1 ? control.binds[0] : null) {
+    // A control of several addresses (a 2D input's x and y) keeps the others: only the leg moved (`was`) changes.
+    const nth = control.binds.findIndex((b) => norm(b) === norm(was));
+    if (nth < 0) return this.say(`Not bound: ${control.label || control.tag} drives ${control.binds.length} parameters; move the one leg you mean at the Engine, with Edit on`);
+    if (control.binds[nth] === address) return;
+    const bind = control.binds.map((b, i) => (i === nth ? address : b)).join(' ');
     try {
       const generation = graphGeneration(this.graph);
       const rules = this.rules ?? (await loadWhitelist());
@@ -3761,7 +3890,7 @@ export class SignalPlane extends HTMLElement {
       if (parsed.error) return this.say(`Not bound: the panel is not one the editor writes (${parsed.error})`);
       const node = controlNode(parsed.tree, this.cards, this.opened, control);
       if (!node) return this.say('Not bound: the control is no longer in the panel');
-      const changed = setAttributes(parsed.tree, node.id, { bind: address });
+      const changed = setAttributes(parsed.tree, node.id, { bind });
       if (changed.error) return this.say(`Not bound: ${changed.error}`);
       await this.request(named({ type: 'panel.write', file: 'main.html', html: serialize(changed.tree, rules), plate: read.plate ?? null, base: read.base }, generation));
       this.say(`${control.label || control.tag} now binds ${address} (ui/main.html)`);
@@ -3807,6 +3936,7 @@ export class SignalPlane extends HTMLElement {
   select(selection) {
     this.selection = selection;
     this.markSelection();
+    this.markNear();
   }
 
   /** The sidebar drawn for the selection (ui/lib/plane-sidebar.js): hidden while nothing is selected. */
@@ -3885,6 +4015,8 @@ export class SignalPlane extends HTMLElement {
     this.gesture = null;
     this.drag = null;
     this.clearRubber();
+    this.pinTag(null);
+    this.markNear();
     if (this.cableDrag) {
       this.cableDrag.target?.rect?.classList.remove('target');
       this.ghost?.setAttribute('d', '');
@@ -4054,7 +4186,8 @@ export class SignalPlane extends HTMLElement {
     if (!command) return;
     const level = this.level();
     if (command === 'plane.undo' || command === 'plane.redo') {
-      if (level === 'wiring' || level === 'control' || this.engineEditing()) {
+      // At the Setup and the Stack too (a Stack created or moved there); at the Engine with Edit on.
+      if (level !== 'engine' || this.engineEditing()) {
         event.preventDefault();
         this.writePatch([], '', command === 'plane.redo' ? +1 : -1);
       }

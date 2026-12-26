@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GAP_Y, INPUTS, OUTPUTS, dragPosition, laneY, layout, levelBottom, movedWires, routed, shapeName } from './schematic-layout.js';
+import { GAP_Y, INPUTS, OUTPUTS, dragPosition, laneY, layout, levelBottom, movedWires, resetInverse, routed, shapeName } from './schematic-layout.js';
 import { wireGeometry } from './schematic-wire.js';
 
 const port = (name, direction, shape = 'signal') => ({ name, direction, shape, kind: 'audio', rate: 1 });
@@ -283,4 +283,13 @@ test('a group dragged together: its wires follow it as the next layout, with all
   assert.deepEqual(movedWires(before, new Map([['c', to]])), movedWires(before, 'c', to));
   assert.deepEqual(movedWires(before, new Map([['nope', to]])), []);
   assert.equal(levelBottom(before.nodes, new Map([['d', { x: 0, y: 1000 }]])), 1000 + nodeOf(before, 'd').h);
+});
+
+test('a reset’s way back: the stored positions of each level reset, of the instances it still has', () => {
+  const graph = { top: { instances: [{ name: 'a' }, { name: 'b' }] }, composites: { voice: { instances: [{ name: 'osc' }] } }, layout: { positions: { '': { a: { x: 1, y: 2 }, gone: { x: 3, y: 4 } }, voice: { osc: { x: 5, y: 6 } } } } };
+  const top = { type: 'schematic.move', level: '', moves: [{ instance: 'a', x: 1, y: 2 }] };
+  assert.deepEqual(resetInverse(graph, ''), [top]);
+  assert.deepEqual(resetInverse(graph, null), [top, { type: 'schematic.move', level: 'voice', moves: [{ instance: 'osc', x: 5, y: 6 }] }]);
+  assert.deepEqual(resetInverse(graph, 'other'), []);
+  assert.deepEqual(resetInverse(null, null), []);
 });
