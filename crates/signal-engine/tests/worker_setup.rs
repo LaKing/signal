@@ -9,7 +9,7 @@ mod common;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{config_threads, conn, inst, plan, registry, scaled};
 use signal_engine::{Engine, RealtimeConfig, Workers, performance_cores, realtime_threads};
@@ -134,18 +134,27 @@ fn requests_between_blocks_change_no_output() {
     let frames = 4_096;
     let (mut reference, _) = workers(1);
     let reference = render(&mut reference, frames).unwrap();
-    let (mut engine, workers) = workers(4);
-    let ran = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&ran);
-    let generation = workers.post(move |_| {
-        counted.fetch_add(1, Ordering::SeqCst);
-    });
-    let rendered = render(&mut engine, frames).unwrap();
-    assert!(workers.wait(generation, LONG).complete());
-    assert_eq!(ran.load(Ordering::SeqCst), 3);
-    assert!(rendered.samples == reference.samples);
-    assert!(rendered.log == reference.log);
-    assert!(engine.schedule_stats().worker_tasks > 0);
+    // Whether a worker takes a task of so short a render is the scheduler's
+    // choice (a busy CI machine gave none three times over), so the render is
+    // made again, its output checked each time, until one has.
+    let deadline = Instant::now() + LONG;
+    loop {
+        let (mut engine, workers) = workers(4);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ran);
+        let generation = workers.post(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let rendered = render(&mut engine, frames).unwrap();
+        assert!(workers.wait(generation, LONG).complete());
+        assert_eq!(ran.load(Ordering::SeqCst), 3);
+        assert!(rendered.samples == reference.samples);
+        assert!(rendered.log == reference.log);
+        if engine.schedule_stats().worker_tasks > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no worker ever took a task");
+    }
     let exclusivity = signal_engine::exclusivity();
     assert_eq!(exclusivity.violations, 0);
     // Instrumentation: the tracker exists in debug builds only.
