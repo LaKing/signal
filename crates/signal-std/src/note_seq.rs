@@ -246,6 +246,9 @@ pub struct NoteSeq {
     /// Following a position: the sounding note's end, in beats of the
     /// followed position.
     end: Option<f64>,
+    /// Whether the call before followed a position: the first that counts
+    /// ticks again ends every key the pattern left sounding.
+    followed: bool,
     /// The held audition note: its key, hz and velocity (ADR 0039).
     held: Option<(f64, f64, f64)>,
     /// ADR 0044 §3: every sounding key, for `notes`.
@@ -457,6 +460,7 @@ impl NoteSeq {
     /// `process` with `follow` connected.
     fn follow(&mut self, inputs: &Inputs<'_>, outputs: &mut Outputs<'_>, table: Option<&Table>) {
         let positions = inputs.signal(FOLLOW);
+        self.followed = true;
         let period =
             follow::period(table.map_or(1.0, |t| t.row(0).first().copied().unwrap_or(1.0)));
         let (mut next_reset, mut next_audition) = (0, 0);
@@ -609,6 +613,7 @@ impl DirectPrimitive for NoteSeq {
         // Counting ticks. A note followed in beats (before a swap that
         // disconnected `follow`) ends on the first frame.
         self.last = None;
+        let left = std::mem::take(&mut self.followed);
         let followed = self.end.take().is_some();
         let ticks = inputs.events(TICK);
         let (mut next_tick, mut next_reset, mut next_audition) = (0, 0, 0);
@@ -619,7 +624,7 @@ impl DirectPrimitive for NoteSeq {
                 ..Frame::default()
             };
             self.poly.begin_frame();
-            if followed && n == 0 {
+            if left && n == 0 {
                 self.poly.silence();
             }
             if triggered(inputs.events(RESET), &mut next_reset, n) {

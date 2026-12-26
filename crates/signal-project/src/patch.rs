@@ -745,17 +745,85 @@ fn spans(item: &TomlItem) -> Option<Range<usize>> {
     }
 }
 
-/// The end of a table's own key/value lines (at least its header's end).
+/// The end of a table's lines, its sub-sections' and dotted keys' among them
+/// (at least its header's end): a sub-table's own span is only its header, or
+/// the first key that made it.
 fn body_end(table: &Table, header_end: usize) -> usize {
     let mut end = header_end;
     for (key, _) in table.iter() {
-        if let Some((_, item)) = table.get_key_value(key)
-            && let Some(span) = spans(item)
-        {
-            end = end.max(span.end);
-        }
+        let Some((_, item)) = table.get_key_value(key) else {
+            continue;
+        };
+        let last = spans(item).map_or(0, |span| span.end);
+        end = end.max(match item {
+            TomlItem::Table(sub) => body_end(sub, last),
+            TomlItem::ArrayOfTables(subs) => subs.iter().fold(last, |end, sub| {
+                end.max(body_end(sub, sub.span().map_or(0, |span| span.end)))
+            }),
+            _ => last,
+        });
     }
     end
+}
+
+/// The line of every key a dotted table `sub` holds, each from its first key
+/// to its value (`osc.set.x = 1` has its own, beside `osc.module`'s).
+fn dotted_lines(t: &str, sub: &Table, lines: &mut Vec<Range<usize>>) -> Result<(), String> {
+    for (key, _) in sub.iter() {
+        let (k, v) = sub.get_key_value(key).ok_or("no key")?;
+        if let TomlItem::Table(inner) = v
+            && inner.is_dotted()
+        {
+            dotted_lines(t, inner, lines)?;
+            continue;
+        }
+        let at = k.span().ok_or("no span")?.start;
+        let line = line_start(t, at);
+        let start = line + (t[line..at].len() - t[line..at].trim_start().len());
+        lines.push(start..spans(v).ok_or("no span")?.end);
+    }
+    lines.sort_by_key(|line| line.start);
+    Ok(())
+}
+
+/// The start of every section header at or under `table`, with its path.
+fn headers(table: &Table, path: &mut Vec<String>, found: &mut Vec<(usize, Vec<String>)>) {
+    if !table.is_implicit()
+        && !table.is_dotted()
+        && let Some(span) = table.span()
+        && !path.is_empty()
+    {
+        found.push((span.start, path.clone()));
+    }
+    for (key, item) in table.iter() {
+        path.push(key.to_owned());
+        match item {
+            TomlItem::Table(sub) => headers(sub, path, found),
+            TomlItem::ArrayOfTables(subs) => {
+                for sub in subs.iter() {
+                    headers(sub, path, found);
+                }
+            }
+            _ => {}
+        }
+        path.pop();
+    }
+}
+
+/// Whether section `range` of the file holds only one table's sections: a
+/// file may write `[instances.x.slot]` far from `[instances.x]`, and what
+/// stands between them is not `x`'s to cut.
+fn together(t: &str, range: &Range<usize>) -> Result<bool, String> {
+    let doc = Document::parse(t).map_err(|e| format!("does not parse: {}", e.message()))?;
+    let mut found = Vec::new();
+    headers(doc.as_table(), &mut Vec::new(), &mut found);
+    let Some((_, own)) = found.iter().find(|(at, _)| *at == range.start) else {
+        return Ok(true);
+    };
+    Ok(found
+        .iter()
+        .filter(|(at, _)| range.contains(at))
+        .all(|(_, path)| path.starts_with(own)))
 }
 
 fn map(t: &str, scheme: &Scheme<'_>) -> Result<Map, String> {
@@ -878,13 +946,7 @@ fn table_entries(
             // made pieces once every other entry is known.
             TomlItem::Table(sub) => {
                 let mut lines = Vec::new();
-                for (key, _) in sub.iter() {
-                    let (k, v) = sub.get_key_value(key).ok_or("no key")?;
-                    let at = k.span().ok_or("no span")?.start;
-                    let line = line_start(t, at);
-                    let start = line + (t[line..at].len() - t[line..at].trim_start().len());
-                    lines.push(start..spans(v).ok_or("no span")?.end);
-                }
+                dotted_lines(t, sub, &mut lines)?;
                 dotted.push((name.to_owned(), lines));
                 continue;
             }
@@ -1428,6 +1490,11 @@ fn cut_instance(
         };
         found = true;
         let entry = &m.entries[k];
+        if entry.section && !together(t, &entry.range)? {
+            return Err(format!(
+                "the sections of `{name}` stand apart in the file: put them together, then remove it"
+            ));
+        }
         let (before, after) = match &m.table {
             Some(EntriesTable::Inline(span)) => {
                 let ranges: Vec<Range<usize>> = m.entries.iter().map(|e| e.range.clone()).collect();

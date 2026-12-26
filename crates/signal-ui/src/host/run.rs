@@ -23,6 +23,7 @@ use crate::player::{Backend, Input, Output, live_rate, open_input, open_output, 
 use super::controls::plan_base;
 use super::setup_keys::device_name;
 use super::subs::Stream;
+use super::watch::Retry;
 use super::{Host, lines, with};
 
 /// The values, reports and mutes of one poll, beside the session recorder.
@@ -232,7 +233,9 @@ pub(super) struct Run {
     pub(super) watched: Instant,
     /// When the secondary devices were last polled (ADR 0052 §6).
     pub(super) polled: Instant,
-    pub(super) retry: bool,
+    /// A reload that failed for a reason outside the files: tried again
+    /// after `wait`, doubled each time it fails the same way.
+    pub(super) retry: Option<Retry>,
     /// The `project.toml` text `current` is known to hold (read before the
     /// last reload that applied, or written by a commit it took); `None`
     /// when not known.
@@ -759,7 +762,7 @@ impl Host {
             watcher,
             watched: Instant::now(),
             polled: Instant::now(),
-            retry: false,
+            retry: None,
             file,
             rate,
             buffer,

@@ -123,6 +123,11 @@ impl DirectPrimitive for Markov {
             if triggered(reset, &mut next_reset, n) {
                 self.state = 0;
             }
+            // An edit that shortened the chain kept the state: one it no longer
+            // has starts over, as a reset does.
+            if table.is_some_and(|t| self.state >= t.rows()) {
+                self.state = 0;
+            }
             if triggered(step, &mut next_step, n)
                 && let Some(rng) = self.rng.as_mut()
             {

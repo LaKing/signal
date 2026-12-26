@@ -14,6 +14,36 @@ use crate::panel_write::sha256_hex;
 use super::run::{Observed, take_muted};
 use super::{Host, lines};
 
+/// The longest wait between two tries of a reload that keeps failing.
+const RETRY_MOST: Duration = Duration::from_secs(5);
+
+/// A failed reload to be tried again (`Host::watch`).
+pub(super) struct Retry {
+    failed: Instant,
+    wait: Duration,
+    why: String,
+}
+
+impl Retry {
+    /// `why` failed at `now`, after `before` (the last failure, if the files
+    /// have not changed since): the wait doubles while the reason stays.
+    fn after(before: Option<Retry>, why: String, now: Instant) -> Retry {
+        let wait = match before {
+            Some(before) if before.why == why => (before.wait * 2).min(RETRY_MOST),
+            _ => Duration::from_millis(WATCH_INTERVAL_MS),
+        };
+        Retry {
+            failed: now,
+            wait,
+            why,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.failed) >= self.wait
+    }
+}
+
 impl Host {
     /// Every 100 ms: a changed project folder is applied live.
     pub(super) fn watch(&mut self) {
@@ -32,7 +62,7 @@ impl Host {
             }
             None => Vec::new(),
         };
-        if changed.is_empty() && !run.retry {
+        if changed.is_empty() && !run.retry.as_ref().is_some_and(|r| r.due(Instant::now())) {
             return;
         }
         let files: Vec<String> = changed
@@ -42,7 +72,7 @@ impl Host {
         // Presentation only (`ui/…`, but a sample's WAV there): no load
         // reads it, so nothing is reloaded or planned; the clients are
         // told, and `graph` (the schematic's positions) is pushed.
-        if !run.retry
+        if run.retry.is_none()
             && run
                 .watcher
                 .as_ref()
@@ -70,7 +100,7 @@ impl Host {
             self.push_graph(false);
             return;
         }
-        run.retry = false;
+        let failed = run.retry.take();
         self.reloads += 1;
         // Read before the reload: a later edit makes it differ from the file.
         let file = signal_project::read_regular_to_string(
@@ -147,7 +177,13 @@ impl Host {
                 (json!({"type": "reload.error", "message": message}), false)
             }
             Err(ReloadError::Failed(message)) => {
-                run.retry = true;
+                // Said once per reason and change of the files, not per try.
+                let again = changed.is_empty()
+                    && failed.as_ref().is_some_and(|failed| failed.why == message);
+                run.retry = Some(Retry::after(failed, message.clone(), Instant::now()));
+                if again {
+                    return;
+                }
                 let message = format!("{message}; keeping the last good version, retrying");
                 self.messages.push(format!("watch: {message}"));
                 (json!({"type": "reload.error", "message": message}), false)
@@ -263,5 +299,24 @@ impl Host {
             let stamp = watcher.stamp(file);
             watcher.accept(file, stamp);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_that_keeps_failing_is_tried_ever_more_rarely() {
+        let now = Instant::now();
+        let mut retry = Retry::after(None, "gone".to_owned(), now);
+        assert!(!retry.due(now) && retry.due(now + Duration::from_millis(WATCH_INTERVAL_MS)));
+        for _ in 0..10 {
+            retry = Retry::after(Some(retry), "gone".to_owned(), now);
+        }
+        assert_eq!(retry.wait, RETRY_MOST);
+        // Another reason starts over.
+        let other = Retry::after(Some(retry), "full".to_owned(), now);
+        assert_eq!(other.wait, Duration::from_millis(WATCH_INTERVAL_MS));
     }
 }

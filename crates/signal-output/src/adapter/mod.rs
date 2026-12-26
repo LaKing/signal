@@ -1199,8 +1199,10 @@ impl AdapterOutput {
                 self.clamped_total = 0.0;
             }
             if self.suspect && locked && !self.stopping {
-                // Locked again: back in.
+                // Locked again: back in. The slips that led here are over: left
+                // to age, they would make it suspect again on the next pull.
                 self.suspect = false;
+                self.slip_times = [f64::NEG_INFINITY; SUSPECT_SLIPS];
                 self.fade.start_in(fade_frames(self.inner.dest_rate));
             } else if !self.suspect
                 && (self.clamped_total >= SUSPECT_SECONDS

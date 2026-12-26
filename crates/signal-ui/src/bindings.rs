@@ -72,9 +72,24 @@ impl Element {
     /// The addresses in `bind` (space or comma separated, as the controls
     /// read it), each with its byte offset in the source.
     pub fn addresses(&self) -> Vec<(&str, usize)> {
-        let Some(bind) = self.attribute("bind") else {
-            return Vec::new();
-        };
+        self.attribute("bind").map(Self::listed).unwrap_or_default()
+    }
+
+    /// The addresses in every attribute that binds a port (`bind`, every
+    /// `*-bind` such as `step-bind`, and a piano roll's `audition` but
+    /// `none`), each with its byte offset in the source.
+    pub fn bound(&self) -> Vec<(&str, usize)> {
+        let binds = |name: &str| name == "bind" || name == "audition" || name.ends_with("-bind");
+        self.attributes
+            .iter()
+            .filter(|a| binds(&a.name))
+            .flat_map(Self::listed)
+            .filter(|(address, _)| *address != "none")
+            .collect()
+    }
+
+    /// The addresses `bind` lists.
+    fn listed(bind: &Attribute) -> Vec<(&str, usize)> {
         let Some((value, start)) = bind.value.as_ref() else {
             return Vec::new();
         };
@@ -1299,7 +1314,7 @@ pub fn panel_files(ui: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// ADR 0037 §2: `text` (a panel) with every `bind` address equal to an old
+/// ADR 0037 §2: `text` (a panel) with every bound address ([`Element::bound`]) equal to an old
 /// address of `renames` (`/fx.x` → `/fx.input`, a slot port renamed)
 /// rewritten to its new one, where the source spells it as it reads (an
 /// address written with character references is left alone); `None` when
@@ -1318,11 +1333,11 @@ pub fn rewrite_bindings(text: &str, renames: &[(String, String)]) -> Option<Stri
     changed.then_some(out)
 }
 
-/// `text` with every `bind` address equal to `old` spelt `new`.
+/// `text` with every bound address equal to `old` spelt `new`.
 fn rewrite_one(text: &str, old: &str, new: &str) -> Option<String> {
     let mut edits: Vec<(usize, usize)> = Vec::new();
     for element in elements(text) {
-        for (address, offset) in element.addresses() {
+        for (address, offset) in element.bound() {
             if address == old && text.get(offset..offset + address.len()) == Some(address) {
                 edits.push((offset, offset + address.len()));
             }
@@ -1361,7 +1376,7 @@ pub fn references(ui: &Path, prefixes: &[String]) -> Vec<(String, usize, String)
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         for element in elements(&text) {
-            for (address, offset) in element.addresses() {
+            for (address, offset) in element.bound() {
                 let hit = prefixes.iter().any(|p| {
                     address == p
                         || address
@@ -1379,8 +1394,7 @@ pub fn references(ui: &Path, prefixes: &[String]) -> Vec<(String, usize, String)
 }
 
 /// The addresses under `prefixes` that the panels in `ui` name in any
-/// binding attribute, `bind` and every `*-bind` (`step-bind`,
-/// `position-bind`, …), in file order.
+/// binding attribute ([`Element::bound`]), in file order.
 pub fn bound_addresses(ui: &Path, prefixes: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for path in panel_files(ui).unwrap_or_default() {
@@ -1388,22 +1402,14 @@ pub fn bound_addresses(ui: &Path, prefixes: &[String]) -> Vec<String> {
             continue;
         };
         for element in elements(&text) {
-            for attribute in &element.attributes {
-                if attribute.name != "bind" && !attribute.name.ends_with("-bind") {
-                    continue;
-                }
-                let Some((value, _)) = &attribute.value else {
-                    continue;
-                };
-                for address in value.split(|c: char| c.is_whitespace() || c == ',') {
-                    let hit = prefixes.iter().any(|p| {
-                        address
-                            .strip_prefix(p.as_str())
-                            .is_some_and(|rest| rest.starts_with('.'))
-                    });
-                    if hit {
-                        found.push(address.to_owned());
-                    }
+            for (address, _) in element.bound() {
+                let hit = prefixes.iter().any(|p| {
+                    address
+                        .strip_prefix(p.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+                });
+                if hit {
+                    found.push(address.to_owned());
                 }
             }
         }
@@ -1797,5 +1803,22 @@ mod tests {
         assert_eq!(addresses[0].0, "/filter.cutoff_hz");
         assert_eq!(addresses[1].0, "/filter.q");
         assert_eq!(&text[addresses[1].1..addresses[1].1 + 9], "/filter.q");
+    }
+
+    #[test]
+    fn a_rename_reaches_playheads_and_auditions_too() {
+        let text = "<signal-step-grid bind=\"/seq.x\" step-bind=\"/deck.pos\"></signal-step-grid>\n\
+                    <signal-piano-roll position-bind=\"/deck.pos\" audition=\"/deck.play\"></signal-piano-roll>\n\
+                    <signal-piano-roll audition=\"none\"></signal-piano-roll>";
+        let renames = [
+            ("/deck.pos".to_owned(), "/deck.position".to_owned()),
+            ("/deck.play".to_owned(), "/deck.keys".to_owned()),
+        ];
+        let new = rewrite_bindings(text, &renames).unwrap();
+        assert_eq!(new.matches("/deck.position").count(), 2, "{new}");
+        assert!(
+            new.contains("audition=\"/deck.keys\"") && new.contains("audition=\"none\""),
+            "{new}"
+        );
     }
 }

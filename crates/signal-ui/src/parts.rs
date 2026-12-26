@@ -819,6 +819,16 @@ pub fn slot_card_id(name: &str) -> String {
     format!("slot.{name}")
 }
 
+/// The ids `ui/windows.toml` gives the cards of the panel file `text`, in
+/// order ([`host_card_ids`]); none when it does not read.
+pub fn window_card_ids(text: &str) -> Vec<String> {
+    let nodes = panel_content(text)
+        .ok()
+        .and_then(|(start, end)| parse(text.get(start..end).unwrap_or("")).ok())
+        .unwrap_or_default();
+    host_card_ids(&cards_of(&nodes))
+}
+
 /// The ids of a host panel's cards, in order (`cardsOf` of the page): an
 /// open slot card's `slot.<name>`; every other card its heading's slug,
 /// made unique among those.

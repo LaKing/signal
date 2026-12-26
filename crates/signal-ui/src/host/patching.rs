@@ -1000,6 +1000,8 @@ impl Host {
                     let Some(new) = crate::parts::with_content(&text, &grouped.host) else {
                         continue;
                     };
+                    let renames =
+                        crate::plane::plane_renames(&text, &new, &grouped.cards, instance);
                     set(&mut files, Some(text.clone()), &main, Some(new));
                     if let Some(content) = &grouped.part {
                         let path = format!("ui/{}", crate::parts::file_of(instance));
@@ -1033,7 +1035,7 @@ impl Host {
                     // ADR 0051 §4: the plane's Stacks follow too, the moved card's entry now the slot's.
                     let plane = format!("ui/{}", crate::plane::PLANE_FILE);
                     if let Some(text) = now(&files, patched, &plane)
-                        && let Some(new) = crate::plane::rename_instruments(&text, &grouped.cards, instance)
+                        && let Some(new) = crate::plane::rename_instruments(&text, &renames, instance)
                     {
                         set(&mut files, Some(text), &plane, Some(new));
                     }
@@ -1072,10 +1074,13 @@ impl Host {
                                     set(&mut files, Some(text), windows, Some(new));
                                 }
                                 let plane = format!("ui/{}", crate::plane::PLANE_FILE);
-                                let card = renames.first().map(|(_, new)| new.as_str());
+                                let panel = now(&files, patched, &main).unwrap_or_default();
+                                let card = renames
+                                    .first()
+                                    .and_then(|(_, new)| crate::plane::card_id_of(&panel, new));
                                 if let Some(text) = now(&files, patched, &plane)
                                     && let Some(new) =
-                                        crate::plane::ungroup_instruments(&text, slot, card)
+                                        crate::plane::ungroup_instruments(&text, slot, card.as_deref())
                                 {
                                     set(&mut files, Some(text), &plane, Some(new));
                                 }

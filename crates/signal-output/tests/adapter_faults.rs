@@ -130,3 +130,21 @@ fn a_steady_device_never_resyncs() {
     assert_eq!(f.end.resyncs, 0, "{:?}", f.end);
     assert_eq!(f.end.slips, 0, "{:?}", f.end);
 }
+
+#[test]
+fn a_suspect_device_that_locks_again_stays_in() {
+    // Three short bursts 0.7 s apart slip it out of step, and it locks while
+    // the last slips are still young: those must not make it suspect again on
+    // every second pull (60 times before 2026-12-26, heard as chopping).
+    let bursts = |t: f64| {
+        let burst = (0..3).any(|i| {
+            let at = 10.0 + 0.7 * f64::from(i);
+            (at..at + 0.2).contains(&t)
+        });
+        if burst { 50_000.0 } else { 50.0 }
+    };
+    let f = run(40.0, bursts, None);
+    assert_eq!(f.end.suspects, 1, "{:?}", f.end);
+    assert_eq!(f.end.state, AdapterState::Locked, "{:?}", f.end);
+    assert!(peak_between(&f, 35.0, 40.0) > 0.4);
+}

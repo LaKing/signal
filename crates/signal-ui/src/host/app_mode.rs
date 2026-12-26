@@ -314,7 +314,7 @@ impl Host {
             watcher,
             watched: Instant::now(),
             polled: Instant::now(),
-            retry: false,
+            retry: None,
             file,
             rate: started.rate,
             buffer: started.buffer,

@@ -459,6 +459,45 @@ pub fn ungroup_instruments(text: &str, slot: &str, card: Option<&str>) -> Option
     changed.then(|| doc.to_string())
 }
 
+/// The card of the panel file `text` that `ui/windows.toml` calls `id`, as
+/// `ui/plane.toml` calls it: the two files name a card by different rules
+/// (an accented letter is folded in one and a dash in the other).
+pub fn card_id_of(text: &str, id: &str) -> Option<String> {
+    let at = crate::parts::window_card_ids(text)
+        .iter()
+        .position(|w| w == id)?;
+    panel_cards(text).get(at).map(|card| card.id.clone())
+}
+
+/// Group into slot's `renames` of the window ids ([`crate::parts::Grouped::cards`])
+/// as renames of the plane's own, from the main panel's text `before` and
+/// `after`: every card whose plane id the move changed, `<slot>:…` for one
+/// that moved into the part.
+pub fn plane_renames(
+    before: &str,
+    after: &str,
+    renames: &[(String, String)],
+    slot: &str,
+) -> Vec<(String, String)> {
+    let part = format!("{slot}:");
+    crate::parts::window_card_ids(before)
+        .into_iter()
+        .zip(panel_cards(before))
+        .filter_map(|(window, card)| {
+            let now = renames
+                .iter()
+                .find(|(old, _)| *old == window)
+                .map_or(window, |(_, new)| new.clone());
+            let new = if now.starts_with(&part) {
+                now
+            } else {
+                card_id_of(after, &now)?
+            };
+            (new != card.id).then_some((card.id, new))
+        })
+        .collect()
+}
+
 /// ADR 0046 §8 with ADR 0051 §4: `ui/plane.toml`'s `text` after Group
 /// into slot `slot` renamed the main panel's cards (`renames`, old → new,
 /// [`crate::parts::Grouped::cards`]), in the same write. An entry
@@ -721,6 +760,47 @@ mod tests {
         assert_eq!(
             rename_instruments(listed, &renames, "echo").unwrap(),
             "schema_version = 1\n[[stack]]\nname = \"a\"\ninstruments = [\"echo\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_card_with_accents_keeps_its_place_through_group_and_ungroup() {
+        let panel = |cards: &str| {
+            format!("<signal-panel><div class=\"signal-cards\">{cards}</div></signal-panel>")
+        };
+        let card =
+            |title: &str| format!("<section class=\"signal-card\"><h2>{title}</h2></section>");
+        let before = panel(&format!("{}{}", card("Dob és ütő"), card("Mester")));
+        let after = panel(&format!(
+            "<signal-slot bind=\"/dob\"></signal-slot>{}",
+            card("Mester")
+        ));
+        assert_eq!(
+            crate::parts::window_card_ids(&before),
+            ["dob-es-uto", "mester"]
+        );
+        assert_eq!(
+            card_id_of(&before, "dob-es-uto").as_deref(),
+            Some("dob-s-t")
+        );
+        let renames = plane_renames(
+            &before,
+            &after,
+            &[("dob-es-uto".to_owned(), "dob:dob-es-uto".to_owned())],
+            "dob",
+        );
+        assert_eq!(
+            renames,
+            [("dob-s-t".to_owned(), "dob:dob-es-uto".to_owned())]
+        );
+        let stacks =
+            "[[stack]]\nname = \"primary\"\ninstruments = [\"card:dob-s-t\", \"card:mester\"]\n";
+        let grouped = rename_instruments(stacks, &renames, "dob").unwrap();
+        assert!(grouped.contains("[\"dob\", \"card:mester\"]"), "{grouped}");
+        let back = card_id_of(&before, "dob-es-uto");
+        assert_eq!(
+            ungroup_instruments(&grouped, "dob", back.as_deref()).as_deref(),
+            Some(stacks)
         );
     }
 }

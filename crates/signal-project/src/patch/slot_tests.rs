@@ -1301,3 +1301,56 @@ fn a_slot_undo_over_a_newer_edit_of_its_keys_is_refused() {
     let redone = apply(&undone.text, None, &undone.inverse, &ctx()).unwrap();
     assert_eq!(redone.text, unrelated.text);
 }
+
+#[test]
+fn an_instance_written_as_sections_is_removed_whole_and_comes_back() {
+    let (text, _) = round_trip(
+        SECTIONS,
+        &[
+            op(serde_json::json!({"op": "connection.remove", "from": "osc.out", "to": "bus.x"})),
+            op(serde_json::json!({"op": "connection.remove", "from": "bus.out", "to": "out.l"})),
+            op(serde_json::json!({"op": "instance.remove", "name": "bus"})),
+        ],
+    );
+    assert!(!text.contains("[instances.bus"), "{text}");
+    assert!(
+        !text.contains("inputs = "),
+        "its body stayed behind: {text}"
+    );
+    assert!(text.contains("[wiring]"), "{text}");
+    plans(&text).unwrap();
+}
+
+#[test]
+fn an_instance_of_dotted_keys_two_deep_is_removed_whole() {
+    let text = "schema_version = 1\n[project]\nname = \"d\"\nsample_rate = 48000\n\
+                [instances]\nosc.module = \"std.sine_osc\"\nosc.set.freq = 220\nosc.set.level = 0.5\n\
+                out = { module = \"std.audio_out\" }\n";
+    let (cut, _) = round_trip(
+        text,
+        &[op(
+            serde_json::json!({"op": "instance.remove", "name": "osc"}),
+        )],
+    );
+    assert!(!cut.contains("osc"), "{cut}");
+}
+
+#[test]
+fn an_instance_whose_sections_stand_apart_is_not_cut_with_what_is_between() {
+    let apart = "schema_version = 1\n[project]\nname = \"a\"\nsample_rate = 48000\n\
+                 [instances.bus]\nload = \"std.gain\"\nmap = { x = \"in\" }\n\
+                 [instances.out]\nmodule = \"std.audio_out\"\n\
+                 [instances.bus.slot]\ninputs = { x = \"audio\" }\noutputs = { out = \"audio\" }\n";
+    let error = apply(
+        apart,
+        None,
+        &[op(
+            serde_json::json!({"op": "instance.remove", "name": "bus"}),
+        )],
+        &ctx(),
+    )
+    .err()
+    .map(|e| e.to_string())
+    .unwrap_or_default();
+    assert!(error.contains("stand apart"), "{error}");
+}
