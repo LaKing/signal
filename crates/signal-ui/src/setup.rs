@@ -813,7 +813,17 @@ impl SetupFile {
         // Two Signals saving at once: the second merges the first's file.
         let _lock = signal_project::transaction::ProjectLock::acquire(dir)
             .map_err(|error| not_saved(error.to_string()))?;
-        self.merge_disk(setup);
+        // A hand edit since that does not read (a typo, half a save) is kept
+        // beside the file, as one found at the start is.
+        let broken = self.merge_disk(setup);
+        let kept = match broken {
+            Some(bytes) if kept.is_none() => {
+                Some(keep_copy(&self.path, &bytes).map_err(|error| {
+                    not_saved(format!("its edit could not be kept beside it ({error})"))
+                })?)
+            }
+            _ => kept,
+        };
         let text = with_unknown(setup.to_toml(), &self.unknown);
         signal_project::transaction::write_atomic(&path, text.as_bytes())
             .map_err(|error| not_saved(error.to_string()))?;
@@ -822,30 +832,31 @@ impl SetupFile {
     }
 
     /// Takes into `setup` (and the unknown keys) what the file changed
-    /// since [`base`](SetupFile::base) and `setup` did not.
-    fn merge_disk(&mut self, setup: &mut Setup) {
-        let Some(base) = &self.base else { return };
-        let Ok(text) = fs::read_to_string(&self.path) else {
-            return;
+    /// since [`base`](SetupFile::base) and `setup` did not. Returns the
+    /// file's bytes when they do not read wholly: nothing of them is taken.
+    fn merge_disk(&mut self, setup: &mut Setup) -> Option<Vec<u8>> {
+        let base = self.base.as_ref()?;
+        let bytes = fs::read(&self.path).ok()?;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Some(bytes);
         };
-        let (on_disk, problems, unknown) = Setup::read_text(&text, &self.path);
+        let (on_disk, problems, unknown) = Setup::read_text(text, &self.path);
         if problems.iter().any(|p| !p.ends_with(KEPT)) {
-            return;
+            return Some(bytes);
         }
         let disk = normal_form(&on_disk, &unknown);
         if &disk == base {
-            return;
+            return None;
         }
         let ours = normal_form(setup, &self.unknown);
         let merged = toml::Table::from_iter(merge3(base, &ours, &disk));
-        let Ok(merged_text) = toml::to_string(&merged) else {
-            return;
-        };
+        let merged_text = toml::to_string(&merged).ok()?;
         let (next, problems, unknown) = Setup::read_text(&merged_text, &self.path);
         if problems.iter().all(|p| p.ends_with(KEPT)) {
             *setup = next;
             self.unknown = unknown;
         }
+        None
     }
 }
 

@@ -254,8 +254,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// changed, and nothing was written. Under the [`ProjectLock`] this catches
 /// a writer that takes no lock (an editor); without one (a volume without
 /// locks) it also catches another Signal writer, except one renaming in the
-/// instant between that read and this rename.
+/// instant between that read and this rename. A `path` that is a symbolic
+/// link stays one: the file it names is written, as it is the one read.
 pub fn replace_unchanged(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<bool> {
+    let linked = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if linked {
+        fs::canonicalize(path)?
+    } else {
+        path.to_owned()
+    };
+    let path = target.as_path();
     let staged = stage(path, bytes)?;
     // Dropped unrenamed when it changed: only this writer's staging file goes.
     if current(path)?.as_deref() != before {
@@ -585,6 +593,13 @@ mod tests {
         let dir = folder("unchanged");
         let path = dir.join("project.toml");
         fs::write(&path, "theirs").unwrap();
+        // Through a link: the file it names, the link staying one.
+        let link = dir.join("link.toml");
+        std::os::unix::fs::symlink("project.toml", &link).unwrap();
+        assert!(replace_unchanged(&link, Some(b"theirs"), b"linked").unwrap());
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(replace_unchanged(&path, Some(b"linked"), b"theirs").unwrap());
+        fs::remove_file(&link).unwrap();
         assert!(!replace_unchanged(&path, Some(b"ours"), b"new").unwrap());
         assert_eq!(fs::read(&path).unwrap(), b"theirs");
         assert!(

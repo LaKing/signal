@@ -13,6 +13,7 @@
 //! a chosen or dropped file and Revert to Saved; each request waits for its
 //! answer.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
@@ -40,6 +41,10 @@ pub type OnProject = Box<dyn Fn(Option<ProjectStatus>) + Send>;
 /// person's `keys.toml` written or edited elsewhere): its menu's chords.
 pub type OnKeys = Box<dyn Fn(&Keys) + Send>;
 
+/// What the window is told when the control thread ended by a panic: what
+/// it said.
+pub type OnStopped = Box<dyn FnOnce(String) + Send>;
+
 /// What the server in the app runs.
 pub struct AppConfig {
     /// The Setup file.
@@ -58,6 +63,8 @@ pub struct AppConfig {
     pub on_project: Option<OnProject>,
     /// Told on the control thread whenever the keymap changes.
     pub on_keys: Option<OnKeys>,
+    /// Told on the control thread if it ends by a panic.
+    pub on_stopped: Option<OnStopped>,
 }
 
 /// What the window asks the control thread.
@@ -69,6 +76,10 @@ enum Request {
     Project(Sender<Option<ProjectStatus>>),
     /// The open project as last shown, waiting for nothing.
     Shown(Sender<Option<ProjectStatus>>),
+    /// How many controls hold a value the files do not.
+    Unwritten(Sender<usize>),
+    /// Write those values to the project's files.
+    WriteUnsaved(Sender<Result<(), String>>),
     /// Save.
     Save(Sender<Result<(), String>>),
     /// Save As this `.signal` file.
@@ -130,6 +141,7 @@ impl AppServer {
         let (requests, received) = mpsc::channel::<Request>();
         let on_project = config.on_project.take();
         let on_keys = config.on_keys.take();
+        let on_stopped = config.on_stopped.take();
         let thread = thread::Builder::new()
             .name("signal-control".to_owned())
             .spawn(move || {
@@ -148,7 +160,18 @@ impl AppServer {
                     #[cfg(feature = "test-hooks")]
                     connector: host.local_connector(),
                 }));
-                run(&mut host, &received, on_project, on_keys);
+                // A panic ends the run, not Signal: the window says so, and
+                // the project's working folder is kept as it is.
+                let ran = catch_unwind(AssertUnwindSafe(move || {
+                    run(&mut host, &received, on_project, on_keys);
+                }));
+                if let (Err(panic), Some(on_stopped)) = (ran, on_stopped) {
+                    let said = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned());
+                    on_stopped(said.unwrap_or_else(|| "an unknown error".to_owned()));
+                }
             })
             .map_err(|error| format!("the control thread did not start: {error}"))?;
         let ready = match ready.recv() {
@@ -213,6 +236,17 @@ impl AppServer {
     /// comparison: for its name or folder, never for whether it is edited.
     pub fn project_shown(&self) -> Option<ProjectStatus> {
         self.ask(Request::Shown, None)
+    }
+
+    /// How many controls hold a value the project's files do not (their
+    /// write failed, or none was asked): lost when it closes.
+    pub fn unwritten(&self) -> usize {
+        self.ask(Request::Unwritten, 0)
+    }
+
+    /// Writes those values to the project's files.
+    pub fn write_unsaved(&self) -> Result<(), String> {
+        self.ask(Request::WriteUnsaved, Err(GONE.to_owned()))
     }
 
     /// Save: a `.signal` project's working folder written back to its file.
@@ -353,6 +387,12 @@ fn run(
             }
             Ok(Request::Shown(answer)) => {
                 let _ = answer.send(host.project_shown());
+            }
+            Ok(Request::Unwritten(answer)) => {
+                let _ = answer.send(host.unwritten());
+            }
+            Ok(Request::WriteUnsaved(answer)) => {
+                let _ = answer.send(host.write_unsaved());
             }
             // Packed and written on a thread of their own: answered by a
             // later step, the control thread going on meanwhile.

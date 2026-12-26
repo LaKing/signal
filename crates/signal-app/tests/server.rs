@@ -114,6 +114,7 @@ fn start_with(transport: Transport, setup_path: &Path, project: Option<PathBuf>)
         ui_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui"),
         on_project: None,
         on_keys: None,
+        on_stopped: None,
     };
     match transport {
         Transport::Tcp => AppServer::start(config),
@@ -364,6 +365,7 @@ fn start_seen(
             let _ = seen.send(status);
         })),
         on_keys: None,
+        on_stopped: None,
     };
     let server = match transport {
         Transport::Tcp => AppServer::start(config),
@@ -443,11 +445,13 @@ fn the_window_s_requests_reach_the_project(transport: Transport) {
         "the edits are kept"
     );
 
-    // Exit with Don't Save: removed.
+    // The next start has them again (ADR 0025, 2026-12-26). Exit with Don't
+    // Save: removed.
     let (mut server, _) = start_seen(transport, &path, copy.clone());
     let again = server.project().unwrap();
-    assert_ne!(again.dir, project.dir);
-    edit(&again.dir, "0.25", "0.75");
+    assert!(again.edited);
+    assert_eq!(again.dir, project.dir);
+    edit(&again.dir, "0.125", "0.75");
     server.exit(None, true);
     assert!(!again.dir.exists(), "the edits were let go");
 
@@ -651,6 +655,7 @@ fn the_window_is_told_when_the_keys_change(transport: Transport) {
         on_keys: Some(Box::new(move |keys: &signal_ui::keys::Keys| {
             let _ = told.send(keys.menu_chords());
         })),
+        on_stopped: None,
     };
     let server = match transport {
         Transport::Tcp => AppServer::start(config),
@@ -683,3 +688,30 @@ both!(
     dropping_it_saves_the_setup,
     the_window_s_requests_reach_the_project,
 );
+
+/// The audits of 2026-12-15 (P44): a panic on the control thread is told to
+/// the window; what is asked afterwards is answered, never waited for.
+#[test]
+fn a_panic_on_the_control_thread_is_told() {
+    let (base, path) = setup("panic", Transport::Local);
+    let (told, heard) = mpsc::channel();
+    let mut server = AppServer::start_local(AppConfig {
+        setup_path: path.clone(),
+        project: Some(tone()),
+        open_root: path.with_file_name("Open"),
+        backend: Backend::Null(Vec::new()),
+        ui_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui"),
+        on_project: Some(Box::new(|_| panic!("on purpose"))),
+        on_keys: None,
+        on_stopped: Some(Box::new(move |why| {
+            let _ = told.send(why);
+        })),
+    })
+    .unwrap();
+    let why = heard.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(why, "on purpose");
+    assert!(server.project().is_none());
+    assert!(server.save().is_err());
+    server.exit(None, false);
+    fs::remove_dir_all(&base).unwrap();
+}

@@ -315,6 +315,23 @@ fn a_save_keeps_what_did_not_read() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The audit of 2026-12-15 (P5): an edit made while Signal runs that does
+/// not read is kept too, before the next save replaces it.
+#[test]
+fn a_save_keeps_an_edit_with_a_typo() {
+    let dir = scratch("typo");
+    let path = dir.join("setup.toml");
+    fs::write(&path, "version = 1\nbuffer = 512\n").unwrap();
+    let (mut setup, _, mut file) = SetupFile::load(&path);
+    let typo = "version = 1\nbuffer = 512\n[play.surround\nchannels = [1, 2]\n";
+    fs::write(&path, typo).unwrap();
+    let kept = file.save(&mut setup).unwrap();
+    assert_eq!(kept, Some(dir.join("setup.toml.bad-1")));
+    assert_eq!(fs::read_to_string(kept.unwrap()).unwrap(), typo);
+    assert_eq!(file.save(&mut setup).unwrap(), None, "kept once");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_write_is_atomic() {
     let dir = scratch("atomic");

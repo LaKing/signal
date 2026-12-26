@@ -498,13 +498,21 @@ fn a_failed_stopped_commit_is_still_unsaved_when_playing(transport: Transport) {
     );
     let sub = rig.watch_parameter(&mut ws, 4, "/out.gain");
     rig.wait_base(&mut ws, sub, 0.125);
+    // The window's "Save changes?": asked about, and written by its Save.
+    assert_eq!(rig.host().unwritten(), 1);
+    assert!(rig.host().write_unsaved().is_err());
     drop(read_only);
-    rig.request(
-        &mut ws,
-        5,
-        json!({"type": "retry", "address": "/out.gain"}),
-        "committed",
-    );
+    if transport == Transport::Local {
+        rig.host().write_unsaved().unwrap();
+        assert_eq!(rig.host().unwritten(), 0);
+    } else {
+        rig.request(
+            &mut ws,
+            5,
+            json!({"type": "retry", "address": "/out.gain"}),
+            "committed",
+        );
+    }
     rig.unsaved(&mut ws, "saved", |u| u["count"] == 0);
     rig.finish();
 }

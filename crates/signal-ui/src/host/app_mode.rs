@@ -10,6 +10,7 @@ use signal_project::session::LiveRecorder;
 use crate::app::{self, Status};
 use crate::document::Document;
 use crate::panel::Panel;
+use crate::start_guard::StartGuard;
 
 use super::Host;
 use super::failure::{Failure, fail};
@@ -43,6 +44,8 @@ const STATUS_EVERY: Duration = Duration::from_millis(250);
 pub(super) struct AppMode {
     /// A project folder is open (the host's `dir`).
     pub(super) opened: bool,
+    /// The project opened at the start, until it has run a while.
+    pub(super) starting: Option<StartGuard>,
     /// The open folder's diagnostics, when it does not load.
     pub(super) diagnostics: Vec<String>,
     /// ADR 0042, 0043: the values its files hold outside their range or

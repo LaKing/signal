@@ -529,6 +529,17 @@ pub fn prompt_text(name: &str) -> String {
     format!("Save changes to {name}?")
 }
 
+/// The prompt's smaller text: what is lost, `unwritten` values set live
+/// that the project's files do not hold among it.
+pub fn prompt_informative(unwritten: usize) -> String {
+    let lost = "Your changes are lost if you don't save them.";
+    match unwritten {
+        0 => lost.to_owned(),
+        1 => format!("{lost} 1 value you set is not in the project's files yet."),
+        n => format!("{lost} {n} values you set are not in the project's files yet."),
+    }
+}
+
 /// The prompt's buttons, the default first: Save, Cancel and Don't Save,
 /// except when terminating, which cannot be cancelled, and none for a
 /// developer restart, which asks nothing.
@@ -1053,6 +1064,8 @@ mod tests {
     #[test]
     fn the_prompt_offers_cancel_wherever_it_can() {
         assert_eq!(prompt_text("kick"), "Save changes to kick?");
+        assert!(!prompt_informative(0).contains("value"));
+        assert!(prompt_informative(2).contains("2 values you set are"));
         for route in [QuitRoute::Window, QuitRoute::Menu, QuitRoute::Open] {
             assert_eq!(
                 prompt_buttons(route),

@@ -64,6 +64,7 @@ use crate::panel::Panel;
 use crate::player::Backend;
 use crate::server::{Inbound, Server, ServerOptions};
 use crate::setup::{DEFAULT_BUFFER, Setup, SetupFile, Window};
+use crate::start_guard::StartGuard;
 
 use app_mode::{AppMode, app_only, power_json};
 use audition::Auditions;
@@ -416,9 +417,22 @@ impl Host {
         };
         let mut host = Host::blank(config, server, Some(mode));
         host.opening.open_root = open_root;
+        let asked = project.is_some();
         if let Some(path) = app::initial_project(project, &host.setup) {
+            // One asked for is opened whatever the last start did.
+            let guarded = if asked {
+                Ok(None)
+            } else {
+                StartGuard::enter(&host.setup_path, &path).map(Some)
+            };
+            let opened = guarded.and_then(|guard| {
+                if let Some(mode) = host.app.as_mut() {
+                    mode.starting = guard;
+                }
+                host.open_path(&path)
+            });
             // A refused .signal opens nothing; the window says why.
-            if let Err(message) = host.open_path(&path) {
+            if let Err(message) = opened {
                 if let Some(mode) = host.app.as_mut() {
                     mode.message = Some(message);
                 }
@@ -732,6 +746,11 @@ impl Host {
         let _no_wait = transaction::NoWait::enter(Duration::ZERO);
         // The window's Open, Save As or Revert since the last step (ADR 0053).
         self.sync_scope();
+        if let Some(mode) = self.app.as_mut()
+            && mode.starting.as_ref().is_some_and(StartGuard::settled)
+        {
+            mode.starting = None;
+        }
         self.run_waiting();
         // An open that waited for the lock: no stream of the new project
         // reaches an old panel.

@@ -650,6 +650,27 @@ impl Host {
         }
     }
 
+    /// How many unsaved controls hold a value the files could take: what the
+    /// window asks about before the project closes. (A parameter port edited
+    /// live is no control: it is never written, only let go.)
+    pub fn unwritten(&self) -> usize {
+        self.unsaved().iter().filter(|u| u.control).count()
+    }
+
+    /// Writes every [`unwritten`](Host::unwritten) value to the project's
+    /// files, as `retry` of each does; the first refusal, once all are
+    /// tried.
+    pub fn write_unsaved(&mut self) -> Result<(), String> {
+        let ctx = self.write_ctx();
+        let mut refused = None;
+        for unsaved in self.unsaved().into_iter().filter(|u| u.control) {
+            if let Err(failure) = self.retry(&ctx, &json!({"address": unsaved.address})) {
+                refused.get_or_insert(failure.message);
+            }
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
     /// `retry`: commits an unsaved control's live value again (the latest
     /// one sent; the file's when only its live send is in doubt, the default
     /// after a failed reset).

@@ -54,6 +54,7 @@ mod server;
 pub mod setup;
 pub mod snapshot;
 pub mod stacks;
+pub mod start_guard;
 
 use std::path::{Path, PathBuf};
 

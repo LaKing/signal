@@ -70,8 +70,9 @@ use signal_app::window::{
     ExitPlan, HELP_MENU, MENU_BAR, MenuAction, MenuItem, NATIVE_MENU_SCRIPT, Prompt, QuitRoute,
     REVERT_BUTTONS, REVERT_INFORMATIVE, RevertPlan, RevertPrompt, SETTINGS_TITLE, WINDOW_MENU,
     answer, asks, can_revert, default_save_name, dropped, exit_plan, may_navigate, menu_chords,
-    origin_of, page_url, panel_page_url, prompt_buttons, prompt_text, revert_plan, revert_text,
-    save_target, settings_path, view_path, view_title, window_of, window_title,
+    origin_of, page_url, panel_page_url, prompt_buttons, prompt_informative, prompt_text,
+    revert_plan, revert_text, save_target, settings_path, view_path, view_title, window_of,
+    window_title,
 };
 use signal_ui::document::open_root;
 use signal_ui::keys::{Keys, keys_path};
@@ -112,6 +113,8 @@ enum UserEvent {
     Keys(Vec<(MenuAction, Option<String>)>),
     /// A file under the UI library changed (`SIGNAL_UI_DEV`): every page reloads.
     UiChanged,
+    /// The control thread ended by a panic: what it said.
+    Stopped(String),
     /// A system panel closed: what it was for, and the path chosen (None:
     /// cancelled). The panels run modeless ([`begin_panel`]).
     Chosen(Choice, Option<PathBuf>),
@@ -132,6 +135,8 @@ enum Asked {
     Open(PathBuf),
     /// "Revert to Saved?".
     Revert,
+    /// "Signal's engine stopped": Quit, or stay to look.
+    Stopped,
     /// "Open which project?": the includes' paths, in button order.
     Include(Vec<PathBuf>),
 }
@@ -1213,6 +1218,7 @@ fn main() -> ExitCode {
     }
     let projects = event_loop.create_proxy();
     let keymaps = event_loop.create_proxy();
+    let stopped = event_loop.create_proxy();
     let server = AppServer::start(AppConfig {
         setup_path: path,
         project,
@@ -1224,6 +1230,9 @@ fn main() -> ExitCode {
         })),
         on_keys: Some(Box::new(move |keys: &Keys| {
             let _ = keymaps.send_event(UserEvent::Keys(menu_chords(keys)));
+        })),
+        on_stopped: Some(Box::new(move |why| {
+            let _ = stopped.send_event(UserEvent::Stopped(why));
         })),
     });
     let server = match server {
@@ -1305,6 +1314,13 @@ fn main() -> ExitCode {
                 menu.set_chords(&chords);
                 None
             }
+            Event::UserEvent(UserEvent::Stopped(why)) => {
+                eprintln!("signal-app: the control thread ended: {why}");
+                if !windows.asking {
+                    windows.ask(&proxy, stopped_alert(&why), Asked::Stopped);
+                }
+                None
+            }
             Event::UserEvent(UserEvent::UiChanged) => {
                 windows.reload_pages();
                 None
@@ -1372,6 +1388,7 @@ fn main() -> ExitCode {
                     // The last window's close, while another window opened:
                     // nothing quits.
                     (Asked::Close(QuitRoute::Window), _) if windows.list.len() > 1 => None,
+                    (Asked::Stopped, _) => (index == Some(0)).then_some(QuitRoute::Restart),
                     (Asked::Close(route), _) => {
                         answered = Some(sheet_answer(route, index));
                         Some(route)
@@ -1563,14 +1580,16 @@ fn closing(
     answered: Option<Option<Prompt>>,
 ) -> Option<bool> {
     let project = server.project();
-    let edited = project.as_ref().is_some_and(|p| p.edited);
+    let unwritten = server.unwritten();
+    let edited = project.as_ref().is_some_and(|p| p.edited) || unwritten > 0;
     let answer = match (&project, answered) {
         (_, Some(answer)) => answer,
         (Some(project), None) if route == QuitRoute::Terminate => {
-            answer(route, edited, || ask(route, &project.name))
+            answer(route, edited, || ask(route, &project.name, unwritten))
         }
         (Some(project), None) if edited && asks(route) => {
-            windows.ask(proxy, save_alert(route, &project.name), Asked::Close(route));
+            let alert = save_alert(route, &project.name, unwritten);
+            windows.ask(proxy, alert, Asked::Close(route));
             return None;
         }
         (_, None) => None,
@@ -1580,7 +1599,7 @@ fn closing(
         ExitPlan::Discard => Some(true),
         ExitPlan::Stay => None,
         ExitPlan::Save => {
-            match server.save() {
+            match write_and_save(server) {
                 Ok(()) => Some(false),
                 // Terminating cannot stay: the working folder keeps the edits.
                 Err(message) if route == QuitRoute::Terminate => {
@@ -1594,6 +1613,13 @@ fn closing(
             }
         }
     }
+}
+
+/// The prompt's Save: the values set live and not in the files are written
+/// first, then a `.signal` project's file.
+fn write_and_save(server: &AppServer) -> Result<(), String> {
+    server.write_unsaved()?;
+    server.save()
 }
 
 /// Opens what was chosen, dropped or opened in the Finder: refused unless a
@@ -1618,8 +1644,8 @@ fn open_project(
     }
     windows.save(server, true);
     match server.project() {
-        Some(project) if project.edited => {
-            let alert = save_alert(QuitRoute::Open, &project.name);
+        Some(project) if project.edited || server.unwritten() > 0 => {
+            let alert = save_alert(QuitRoute::Open, &project.name, server.unwritten());
             windows.ask(proxy, alert, Asked::Open(target_path.to_path_buf()));
         }
         _ => open_answered(server, windows, target, proxy, target_path, None),
@@ -1637,8 +1663,16 @@ fn open_answered(
     target_path: &Path,
     answer: Option<Prompt>,
 ) {
+    let unwritten = server.unwritten() > 0;
+    if unwritten
+        && answer == Some(Prompt::Save)
+        && let Err(message) = server.write_unsaved()
+    {
+        return windows.tell(target, proxy, "signal-app-error", &message);
+    }
     let edited = server.project().is_some_and(|p| p.edited);
     let edits = match (edited, answer) {
+        (false, Some(Prompt::Cancel)) => return,
         (false, _) | (true, None) => Edits::Ask,
         (true, Some(answer)) => match exit_plan(true, Some(answer)) {
             ExitPlan::Save => Edits::Save,
@@ -1775,8 +1809,8 @@ fn save_as(
 
 /// "Save changes to <name>?" run modally (terminating only: see
 /// [`closing`]); the answer, or None when it cannot run.
-fn ask(route: QuitRoute, name: &str) -> Option<Prompt> {
-    let index = save_alert(route, name)?
+fn ask(route: QuitRoute, name: &str, unwritten: usize) -> Option<Prompt> {
+    let index = save_alert(route, name, unwritten)?
         .runModal()
         .checked_sub(NSAlertFirstButtonReturn)?;
     Prompt::of(route, usize::try_from(index).ok()?)
@@ -1793,17 +1827,30 @@ fn sheet_answer(route: QuitRoute, index: Option<usize>) -> Option<Prompt> {
 }
 
 /// "Save changes to <name>?" as a native alert (NSAlert, safe API) with the
-/// buttons of `route`; None off the main thread.
-fn save_alert(route: QuitRoute, name: &str) -> Option<Retained<NSAlert>> {
+/// buttons of `route`, saying how many values set live its files do not
+/// hold; None off the main thread.
+fn save_alert(route: QuitRoute, name: &str, unwritten: usize) -> Option<Retained<NSAlert>> {
     let mtm = MainThreadMarker::new()?;
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&prompt_text(name)));
-    alert.setInformativeText(&NSString::from_str(
-        "Your changes are lost if you don't save them.",
-    ));
+    alert.setInformativeText(&NSString::from_str(&prompt_informative(unwritten)));
     for prompt in prompt_buttons(route) {
         alert.addButtonWithTitle(&NSString::from_str(prompt.label()));
     }
+    Some(alert)
+}
+
+/// "Signal's engine stopped" as a native alert with Quit and Not Now; None
+/// off the main thread.
+fn stopped_alert(why: &str) -> Option<Retained<NSAlert>> {
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Signal's engine stopped"));
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "An internal error ended it: {why}. The project's edits are kept: quit, start Signal and open the project again."
+    )));
+    alert.addButtonWithTitle(&NSString::from_str("Quit"));
+    alert.addButtonWithTitle(&NSString::from_str("Not Now"));
     Some(alert)
 }
 
