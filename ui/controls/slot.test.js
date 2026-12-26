@@ -65,7 +65,7 @@ test("the slot card keeps the part it read as its own state, never in the elemen
 
 test("no control assigns an element's own `part` or `slot`", () => {
   const dir = new URL('./', import.meta.url);
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'))) {
+  for (const file of readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'))) {
     const source = readFileSync(new URL(file, dir), 'utf8');
     assert.doesNotMatch(source, /\bthis\.(part|slot)\s*=[^=]/, file);
   }
@@ -109,7 +109,7 @@ test('the part is read once the connection opens; a failure is said, not hidden 
 
 test('no control shadows SignalElement’s template() with a getter (a slot drew nothing so, 2026-11-14)', () => {
   const dir = new URL('./', import.meta.url);
-  for (const name of readdirSync(dir).filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'))) {
+  for (const name of readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'))) {
     const text = readFileSync(new URL(name, dir), 'utf8');
     assert.doesNotMatch(text, /\bget\s+template\s*\(/, name);
   }

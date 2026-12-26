@@ -11,7 +11,7 @@ const read = (path) => readFileSync(new URL(path, ui), 'utf8');
 const noComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 const SCROLLS = /overflow(-x|-y)?\s*:\s*(auto|scroll)/g;
 
-const controls = readdirSync(new URL('controls/', ui)).filter((f) => f.endsWith('.js'));
+const controls = readdirSync(new URL('controls/', ui), { recursive: true }).filter((f) => f.endsWith('.js'));
 const panels = ['default-panel.html', '../projects/kick/ui/main.html', '../projects/pulse/ui/main.html', '../projects/physical-av/ui/main.html', '../projects/studio/ui/main.html'];
 
 test('the window has one scroll container: the shown tab', () => {
@@ -47,7 +47,7 @@ test('nothing inside a tab or a panel scrolls on its own', () => {
   // A fifth (the owner's, 2026-11-04): the Deck's sidebar, the schematic
   // sidebar's successor, a column at the plane's left whose body scrolls
   // inside it; the plane itself never scrolls.
-  const allowed = { 'schematic.js': ['.side-body'], 'module-browser.js': ['.browser .tree', '.browser .detail'], 'slot-dialogs.js': ['.slot-dialog .body'], 'plane.js': ['.editor-body', '.side'] };
+  const allowed = { 'schematic.js': ['.side-body'], 'module-browser.js': ['.browser .tree', '.browser .detail'], 'slot-dialogs.js': ['.slot-dialog .body'], 'plane/css.js': ['.editor-body', '.side'] };
   for (const file of controls) {
     const text = read(`controls/${file}`);
     if (!allowed[file]) assert.deepEqual([...text.matchAll(SCROLLS)], [], file);

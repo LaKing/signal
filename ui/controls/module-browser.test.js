@@ -519,7 +519,7 @@ function hostCss() {
   const schematic = cssIn('./schematic.js', 'const CSS =', { ENTRY_CSS, EDITOR_CSS, MENU_CSS, BOARD_CSS });
   const slot = cssIn('./slot.js', 'static css =', { BROWSER_CSS, EDITOR_CSS: PANEL_EDITOR_CSS });
   // The plane hosts the browser too (Add module… at the Engine, step 3 of 2026-11-03).
-  const plane = cssIn('./plane.js', 'const CSS =', { BROWSER_CSS, BAR_CSS: cssIn('./plane.js', 'const BAR_CSS =', {}) });
+  const plane = cssIn('./plane/css.js', 'const CSS =', { BROWSER_CSS, BAR_CSS: cssIn('./plane/css.js', 'const BAR_CSS =', {}) });
   const own = (text) => text.replace(BROWSER_CSS, '').replace(SLOT_DIALOG_CSS, '');
   return { schematic: own(schematic), slot: base + own(slot), plane: own(plane) };
 }
