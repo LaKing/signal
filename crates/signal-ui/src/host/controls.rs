@@ -18,6 +18,8 @@ use crate::panel::{
 use super::Host;
 use super::failure::{Failure, fail};
 use super::live::Failed;
+use super::project_io::SaveDone;
+use super::queue::Request;
 use super::writer::WriteCtx;
 
 /// The top-level instance and parameter of a control address `/<instance>.<parameter>`.
@@ -659,12 +661,18 @@ impl Host {
 
     /// Writes every [`unwritten`](Host::unwritten) value to the project's
     /// files, as `retry` of each does; the first refusal, once all are
-    /// tried.
-    pub fn write_unsaved(&mut self) -> Result<(), String> {
-        let ctx = self.write_ctx();
+    /// tried. A file write as any other (ADR 0048): while another writer
+    /// holds the project's lock it waits in the queue, never on this
+    /// thread, and `done` is called by a later step.
+    pub fn write_unsaved_then(&mut self, done: SaveDone) {
+        self.submit(Request::Unsaved { done });
+    }
+
+    /// [`Host::write_unsaved_then`], now.
+    pub(super) fn write_unsaved_now(&mut self, ctx: &WriteCtx) -> Result<(), String> {
         let mut refused = None;
         for unsaved in self.unsaved().into_iter().filter(|u| u.control) {
-            if let Err(failure) = self.retry(&ctx, &json!({"address": unsaved.address})) {
+            if let Err(failure) = self.retry(ctx, &json!({"address": unsaved.address})) {
                 refused.get_or_insert(failure.message);
             }
         }

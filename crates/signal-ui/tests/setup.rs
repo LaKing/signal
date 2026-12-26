@@ -259,7 +259,7 @@ fn a_save_keeps_what_did_not_read() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(
         file.save(&mut setup).unwrap(),
-        Some(dir.join("setup.toml.bad-2"))
+        [dir.join("setup.toml.bad-2")]
     );
     assert_eq!(
         fs::read_to_string(dir.join("setup.toml.bad-2")).unwrap(),
@@ -269,7 +269,7 @@ fn a_save_keeps_what_did_not_read() {
         fs::read_to_string(dir.join("setup.toml.bad-1")).unwrap(),
         "older"
     );
-    assert_eq!(file.save(&mut setup).unwrap(), None, "kept once");
+    assert!(file.save(&mut setup).unwrap().is_empty(), "kept once");
     assert_eq!(Setup::load(&path), (Setup::default(), Vec::new()));
 
     // Unknown keys and tables survive, beside the known ones; nothing kept.
@@ -281,7 +281,7 @@ fn a_save_keeps_what_did_not_read() {
     let (mut setup, problems, mut file) = SetupFile::load(&path);
     assert_eq!(problems.len(), 2, "{problems:?}");
     setup.buffer = 256;
-    assert_eq!(file.save(&mut setup).unwrap(), None);
+    assert!(file.save(&mut setup).unwrap().is_empty());
     let text = fs::read_to_string(&path).unwrap();
     let table: toml::Table = text.parse().unwrap();
     assert_eq!(table["future"].as_integer(), Some(3), "{text}");
@@ -326,9 +326,29 @@ fn a_save_keeps_an_edit_with_a_typo() {
     let typo = "version = 1\nbuffer = 512\n[play.surround\nchannels = [1, 2]\n";
     fs::write(&path, typo).unwrap();
     let kept = file.save(&mut setup).unwrap();
-    assert_eq!(kept, Some(dir.join("setup.toml.bad-1")));
-    assert_eq!(fs::read_to_string(kept.unwrap()).unwrap(), typo);
-    assert_eq!(file.save(&mut setup).unwrap(), None, "kept once");
+    assert_eq!(kept, [dir.join("setup.toml.bad-1")]);
+    assert_eq!(fs::read_to_string(&kept[0]).unwrap(), typo);
+    assert!(file.save(&mut setup).unwrap().is_empty(), "kept once");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A Setup that did not read at the start, edited into another that does
+/// not read before the first save: both are kept.
+#[test]
+fn a_save_keeps_both_when_a_bad_setup_was_edited_into_another() {
+    let dir = scratch("bad-twice");
+    let path = dir.join("setup.toml");
+    let (first, second) = ("version = 1\nbuffer = \n", "version = 1\n[play\n");
+    fs::write(&path, first).unwrap();
+    let (mut setup, _, mut file) = SetupFile::load(&path);
+    fs::write(&path, second).unwrap();
+    let kept = file.save(&mut setup).unwrap();
+    let texts: Vec<_> = kept
+        .iter()
+        .map(|k| fs::read_to_string(k).unwrap())
+        .collect();
+    assert_eq!(texts, [first, second]);
+    assert!(file.save(&mut setup).unwrap().is_empty(), "kept once");
     fs::remove_dir_all(&dir).unwrap();
 }
 

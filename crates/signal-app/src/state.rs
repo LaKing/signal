@@ -559,12 +559,13 @@ impl AppState {
 
     fn save(&mut self) {
         match self.setup_file.save(&mut self.setup) {
-            Ok(None) => {}
-            Ok(Some(kept)) => {
+            Ok(kept) if kept.is_empty() => {}
+            Ok(kept) => {
+                let kept: Vec<_> = kept.iter().map(|k| k.display().to_string()).collect();
                 self.message = Some(format!(
                     "{} did not read wholly; it was kept as {} before the Setup was saved",
                     self.setup_path.display(),
-                    kept.display()
+                    kept.join(" and ")
                 ));
             }
             Err(message) => self.message = Some(message),

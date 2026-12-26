@@ -470,6 +470,16 @@ fn rig_recording(name: &str, transport: Transport) -> Rig {
     )
 }
 
+/// The prompt's Save of the unsaved controls, answered at once (no other
+/// writer holds the lock).
+fn write_unsaved(rig: &mut Rig) -> Result<(), String> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    rig.host().write_unsaved_then(Box::new(move |result| {
+        let _ = answer.send(result);
+    }));
+    answered.try_recv().expect("answered at once")
+}
+
 /// M2.8-8: a commit that fails while stopped is unsaved, and stays so (its
 /// value live) once the project plays: a new run plays the file, and the
 /// host plays the unsaved value again in it.
@@ -500,10 +510,10 @@ fn a_failed_stopped_commit_is_still_unsaved_when_playing(transport: Transport) {
     rig.wait_base(&mut ws, sub, 0.125);
     // The window's "Save changes?": asked about, and written by its Save.
     assert_eq!(rig.host().unwritten(), 1);
-    assert!(rig.host().write_unsaved().is_err());
+    assert!(write_unsaved(&mut rig).is_err());
     drop(read_only);
     if transport == Transport::Local {
-        rig.host().write_unsaved().unwrap();
+        write_unsaved(&mut rig).unwrap();
         assert_eq!(rig.host().unwritten(), 0);
     } else {
         rig.request(

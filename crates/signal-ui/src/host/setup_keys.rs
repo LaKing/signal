@@ -49,7 +49,7 @@ impl Host {
     /// it went is told (a message, and one more of the Setup's problems,
     /// which `setup.get` and `app` show).
     pub(super) fn save_setup(&mut self) -> Result<(), String> {
-        if let Some(kept) = self.setup_file.save(&mut self.setup)? {
+        for kept in self.setup_file.save(&mut self.setup)? {
             let note = format!(
                 "{} did not read wholly; it was kept as {} before the Setup was saved",
                 self.setup_file.path().display(),

@@ -625,3 +625,40 @@ fn a_document_saves_what_it_links() {
     );
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// A link that leads nowhere is named also when a project linked from
+/// outside holds it: an archive without it would not open again.
+#[test]
+fn a_document_names_a_missing_link_of_what_it_links() {
+    use signal_project::archive::{pack_document, pack_embedded};
+    let base = base("document-nested-links");
+    let linking = |name: &str, to: &str| {
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("project.toml"),
+            format!("schema_version = 1\n\n[project]\nname = \"{name}\"\nsample_rate = 96000\nseed = 1\n\n[instances]\ndeck = {{ project = \"{to}\" }}\n"),
+        )
+        .unwrap();
+        dir
+    };
+    let host = linking("host", "../middle");
+    linking("middle", "../kick");
+    let kick = base.join("kick");
+    copy_tree(&projects().join("kick"), &kick);
+    let out = base.join("out");
+    unpack(&pack_document(&host, None).unwrap(), &out).unwrap();
+    pack(&out).unwrap();
+    fs::remove_dir_all(&kick).unwrap();
+    for packed in [pack_document(&host, None), pack_embedded(&host, None)] {
+        match packed {
+            Err(ArchiveError::Missing(paths)) => {
+                assert_eq!(paths.len(), 1, "{paths:?}");
+                assert!(paths[0].starts_with("../kick (in "), "{paths:?}");
+                assert!(paths[0].ends_with("middle)"), "{paths:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    fs::remove_dir_all(&base).unwrap();
+}

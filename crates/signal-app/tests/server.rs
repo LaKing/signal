@@ -187,6 +187,7 @@ fn of(ws: &mut Ws, kind: &str) -> Value {
     loop {
         match next(ws) {
             Got::Json(v) if v["type"] == kind => return v,
+            Got::Json(v) if v["type"] == "error" => panic!("waiting for {kind}: {v}"),
             Got::Json(_) => {}
             Got::Closed => panic!("closed while waiting for {kind}"),
         }
@@ -640,6 +641,54 @@ fn the_layout_is_written_into_the_project_as_seen(transport: Transport) {
     fs::remove_dir_all(&base).unwrap();
 }
 
+/// ADR 0048: the prompt's Save of values set live waits for another
+/// writer's lock in the host's queue; the control thread goes on (a page's
+/// ping is answered at once), and the values are written once it is free.
+fn the_prompt_s_save_never_stalls_the_control_thread(transport: Transport) {
+    let (base, path) = setup("unsaved-lock", transport);
+    let dir = base.join("tone");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy(tone().join("project.toml"), dir.join("project.toml")).unwrap();
+    let server = start_with(transport, &path, Some(dir.clone()));
+    let mut page = connect(&server, transport);
+    hello(&mut page, server.token());
+    of(&mut page, "welcome");
+    request(
+        &mut page,
+        json!({"type": "transport.play", "id": 1}),
+        "transport",
+    );
+    // Not acknowledged here (nothing runs the null driver), but live.
+    let set = json!({"type": "set", "address": "/out.gain", "value": 0.125, "id": 2});
+    page.send(Message::text(set.to_string())).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while server.unwritten() == 0 {
+        assert!(Instant::now() < until, "the live value is unsaved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let lock = signal_project::transaction::ProjectLock::acquire(&dir).unwrap();
+    std::thread::scope(|scope| {
+        let saved = scope.spawn(|| server.write_unsaved());
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        request(&mut page, json!({"type": "ping", "id": 3}), "pong");
+        let took = asked.elapsed();
+        let waited = !saved.is_finished();
+        drop(lock);
+        saved.join().unwrap().unwrap();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        assert!(waited, "not written while the lock is held");
+    });
+    assert!(
+        fs::read_to_string(dir.join("project.toml"))
+            .unwrap()
+            .contains("gain = 0.125")
+    );
+    drop(server);
+    fs::remove_dir_all(&base).unwrap();
+}
+
 /// ADR 0034: the window is told when the keymap changes (`keys.toml`
 /// beside the Setup, edited elsewhere), with the menu's chords in it.
 fn the_window_is_told_when_the_keys_change(transport: Transport) {
@@ -677,6 +726,7 @@ fn the_window_is_told_when_the_keys_change(transport: Transport) {
 }
 
 both!(
+    the_prompt_s_save_never_stalls_the_control_thread,
     the_window_is_told_when_the_keys_change,
     several_windows_are_clients_of_one_server,
     the_layout_is_written_into_the_project_as_seen,

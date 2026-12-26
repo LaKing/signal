@@ -392,7 +392,9 @@ fn run(
                 let _ = answer.send(host.unwritten());
             }
             Ok(Request::WriteUnsaved(answer)) => {
-                let _ = answer.send(host.write_unsaved());
+                host.write_unsaved_then(Box::new(move |result| {
+                    let _ = answer.send(result);
+                }));
             }
             // Packed and written on a thread of their own: answered by a
             // later step, the control thread going on meanwhile.

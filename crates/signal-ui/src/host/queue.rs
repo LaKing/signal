@@ -162,6 +162,8 @@ pub(super) enum Job {
         edit: WindowsEdit,
         done: SaveDone,
     },
+    /// The unsaved controls' write ([`Host::write_unsaved_then`]).
+    Unsaved { done: SaveDone },
 }
 
 /// The requests waiting for the project's writer lock (ADR 0048), and how
@@ -193,7 +195,7 @@ impl LockQueue {
             .iter()
             .filter(|w| match &w.job {
                 Job::Message { kind, .. } => class_of(kind, &Value::Null).order == Order::Write,
-                Job::Windows { .. } => true,
+                Job::Windows { .. } | Job::Unsaved { .. } => true,
                 Job::Save { .. } => false,
             })
             .count()
@@ -217,14 +219,17 @@ impl LockQueue {
                 "snapshot.restore" | "snapshot.undo" => true,
                 k => class_of(k, &Value::Null).order == Order::Ordered,
             },
-            _ => false,
+            // The unsaved controls' write takes the values it finds when it
+            // runs, so a live edit made meanwhile is in it.
+            Job::Windows { .. } | Job::Unsaved { .. } | Job::Save { .. } => false,
         })
     }
 }
 
 /// A request to the host, from any of its entry paths: a client's message
 /// ([`Host::handle`]), the window layout's write
-/// ([`Host::write_windows_then`]), and the window's Saves and Save As
+/// ([`Host::write_windows_then`]), the unsaved controls' write
+/// ([`Host::write_unsaved_then`]), and the window's Saves and Save As
 /// ([`Host::save_document`], [`Host::save_document_then`],
 /// [`Host::save_as_then`]). Each goes through [`Host::submit`]: run at
 /// once, queued behind the writer lock, or (a Save that refuses to wait)
@@ -245,6 +250,8 @@ pub(super) enum Request {
         edit: WindowsEdit,
         done: SaveDone,
     },
+    /// The unsaved controls' write (the prompt's Save).
+    Unsaved { done: SaveDone },
     /// The window's Save or Save As of the open project: one op, which
     /// waits behind the requests waiting for the writer lock or is refused
     /// while they wait (`when_waiting`).
@@ -270,12 +277,13 @@ pub(super) enum WhenWaiting {
 
 impl Request {
     /// How it is ordered against the requests waiting for the lock: a
-    /// client's message by its class; the layout's write as a file write;
+    /// client's message by its class; the layout's and the unsaved
+    /// controls' writes as file writes;
     /// the window's Save and Save As as `project.save`.
     fn order(&self) -> Order {
         match self {
             Request::Message { kind, message, .. } => class_of(kind, message).order,
-            Request::Windows { .. } => Order::Write,
+            Request::Windows { .. } | Request::Unsaved { .. } => Order::Write,
             Request::Save { .. } => Order::Save,
         }
     }
@@ -307,6 +315,7 @@ impl Request {
                 permit,
             },
             Request::Windows { dir, edit, done } => Job::Windows { dir, edit, done },
+            Request::Unsaved { done } => Job::Unsaved { done },
             Request::Save { save_as, done, .. } => Job::Save { save_as, done },
         }
     }
@@ -364,7 +373,7 @@ impl Host {
             return self.save_or_refuse(request);
         }
         // The window's requests never wait for the lock on this thread.
-        let _no_wait = matches!(request, Request::Windows { .. } | Request::Save { .. })
+        let _no_wait = (!matches!(request, Request::Message { .. }))
             .then(|| transaction::NoWait::enter(Duration::ZERO));
         if let Request::Message {
             client,
@@ -432,7 +441,7 @@ impl Host {
         let saves = self.queue.waiting.iter().any(|w| match &w.job {
             Job::Save { .. } => true,
             Job::Message { kind, .. } => kind == "project.save",
-            Job::Windows { .. } => false,
+            Job::Windows { .. } | Job::Unsaved { .. } => false,
         });
         if (self.opening.document.is_some() || save_as) && (self.queue.writes_queued() > 0 || saves)
         {
@@ -462,6 +471,10 @@ impl Host {
             Request::Windows { dir, edit, done } => {
                 let ctx = self.write_ctx();
                 done(self.write_windows_now(&ctx, &dir, edit));
+            }
+            Request::Unsaved { done } => {
+                let ctx = self.write_ctx();
+                done(self.write_unsaved_now(&ctx));
             }
             Request::Save {
                 save_as,
@@ -526,7 +539,9 @@ impl Host {
                 crate::WINDOWS_FILE,
                 failure.message
             ))),
-            Job::Save { done, .. } => done(Err(format!("not saved: {}", failure.message))),
+            Job::Save { done, .. } | Job::Unsaved { done } => {
+                done(Err(format!("not saved: {}", failure.message)));
+            }
         }
     }
 
@@ -606,6 +621,10 @@ impl Host {
                 Job::Windows { dir, edit, done } => {
                     let ctx = self.write_ctx();
                     done(self.write_windows_now(&ctx, &dir, edit));
+                }
+                Job::Unsaved { done } => {
+                    let ctx = self.write_ctx();
+                    done(self.write_unsaved_now(&ctx));
                 }
                 Job::Save { save_as, done } => {
                     let ctx = self.write_ctx();

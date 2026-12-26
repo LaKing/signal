@@ -472,7 +472,8 @@ fn plain_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> {
 /// from (an absolute path to a project inside is rewritten too). One
 /// folder included twice is embedded once. An include inside the folder is
 /// packed at its path (a `.signal` one as its file); a `.signal` file from
-/// outside is embedded unpacked.
+/// outside is embedded unpacked. One that is not there is refused
+/// ([`ArchiveError::Missing`]), whichever project names it.
 pub fn pack_embedded(dir: &Path, id: Option<&str>) -> Result<Vec<u8>, ArchiveError> {
     in_memory(&embedded_entries(dir)?, id)
 }
@@ -518,6 +519,7 @@ fn embedded_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> 
     let mut todo = vec![(root.clone(), String::new())];
     let mut entries: BTreeMap<String, Content> = BTreeMap::new();
     let mut refused: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
     while let Some((folder, at)) = todo.pop() {
         let files = project_files(&folder)?;
         for (name, path) in &files {
@@ -565,9 +567,15 @@ fn embedded_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> 
                 if !crate::is_project_path(&written) && key == "load" {
                     continue;
                 }
-                // One that does not resolve does not render from the folder
-                // either; the loader names it.
+                // One that is not there cannot be embedded: named, not left
+                // out, in the embedded projects too (an archive without it
+                // would not open).
                 let Ok(found) = fs::canonicalize(folder.join(&written)) else {
+                    missing.push(if folder == root {
+                        written
+                    } else {
+                        format!("{written} (in {})", folder.display())
+                    });
                     continue;
                 };
                 let place = if let Some(place) = placed.get(&found) {
@@ -645,6 +653,9 @@ fn embedded_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> 
             }
         }
     }
+    if !missing.is_empty() {
+        return Err(ArchiveError::Missing(missing));
+    }
     if !refused.is_empty() {
         return Err(ArchiveError::Includes(refused));
     }
@@ -691,25 +702,7 @@ fn check_entries(entries: &[(String, Content)]) -> Result<(), ArchiveError> {
 /// file, so what it links is copied into it when it is saved).
 fn document_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> {
     match plain_entries(dir) {
-        Err(ArchiveError::Includes(_)) => {
-            // One that is not there cannot be embedded: named, not left out.
-            let root = fs::canonicalize(dir).map_err(io_error(dir))?;
-            let missing: Vec<String> = inside_folders(dir, &root)
-                .iter()
-                .filter_map(|folder| Some((folder, crate::read_sources(folder).ok()?)))
-                .flat_map(|(folder, sources)| {
-                    crate::include::included_paths(&sources)
-                        .into_iter()
-                        .filter(|written| !folder.join(written).exists())
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            if missing.is_empty() {
-                embedded_entries(dir)
-            } else {
-                Err(ArchiveError::Missing(missing))
-            }
-        }
+        Err(ArchiveError::Includes(_)) => embedded_entries(dir),
         entries => entries,
     }
 }

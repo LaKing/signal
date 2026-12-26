@@ -784,10 +784,10 @@ impl SetupFile {
     /// is kept: the file's version replaces `setup`'s, so a save never
     /// undoes another Signal's or a hand edit (a setting changed in both
     /// takes `setup`'s). Before the first save of a file that did not read
-    /// wholly, its bytes are kept as `<file>.bad-<n>` beside it:
-    /// `Ok(Some(copy))` says where (nothing is written when the copy
-    /// fails). A file that could not be read is refused, never replaced.
-    pub fn save(&mut self, setup: &mut Setup) -> Result<Option<PathBuf>, String> {
+    /// wholly, its bytes are kept as `<file>.bad-<n>` beside it, and so are
+    /// those of an edit since that does not read: `Ok` lists the copies made
+    /// (nothing is written when one fails). A file that could not be read is refused, never replaced.
+    pub fn save(&mut self, setup: &mut Setup) -> Result<Vec<PathBuf>, String> {
         let path = self.path.clone();
         let not_saved =
             |why: String| format!("the Setup was not saved to {}: {why}", path.display());
@@ -796,15 +796,15 @@ impl SetupFile {
                 "it could not be read ({why}), so it is not replaced"
             )));
         }
-        let kept = match &self.original {
-            Some(bytes) => Some(keep_copy(&self.path, bytes).map_err(|error| {
+        let mut kept = Vec::new();
+        if let Some(bytes) = &self.original {
+            kept.push(keep_copy(&self.path, bytes).map_err(|error| {
                 not_saved(format!(
                     "its unread original could not be kept beside it ({error})"
                 ))
-            })?),
-            None => None,
-        };
-        self.original = None;
+            })?);
+        }
+        let original = self.original.take();
         let dir = path
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
@@ -814,16 +814,15 @@ impl SetupFile {
         let _lock = signal_project::transaction::ProjectLock::acquire(dir)
             .map_err(|error| not_saved(error.to_string()))?;
         // A hand edit since that does not read (a typo, half a save) is kept
-        // beside the file, as one found at the start is.
-        let broken = self.merge_disk(setup);
-        let kept = match broken {
-            Some(bytes) if kept.is_none() => {
-                Some(keep_copy(&self.path, &bytes).map_err(|error| {
-                    not_saved(format!("its edit could not be kept beside it ({error})"))
-                })?)
-            }
-            _ => kept,
-        };
+        // beside the file, as one found at the start is (which it may still
+        // be: kept once).
+        if let Some(bytes) = self.merge_disk(setup)
+            && original.as_ref() != Some(&bytes)
+        {
+            kept.push(keep_copy(&self.path, &bytes).map_err(|error| {
+                not_saved(format!("its edit could not be kept beside it ({error})"))
+            })?);
+        }
         let text = with_unknown(setup.to_toml(), &self.unknown);
         signal_project::transaction::write_atomic(&path, text.as_bytes())
             .map_err(|error| not_saved(error.to_string()))?;
