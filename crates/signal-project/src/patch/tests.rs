@@ -6,6 +6,8 @@
 use super::*;
 use crate::{Project, SourceFile};
 
+mod forged;
+
 fn root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -172,15 +174,25 @@ fn scale(from: &str, to: &str, s: f64) -> Op {
 
 const HEAD: &str =
     "# synthetic\nschema_version = 1\n\n[project]\nname = \"t\"\nsample_rate = 48000\n\n";
+
 const INST: &str = "[instances]\na = { module = \"std.lfo\", freq_hz = 1 } # the lfo\n# the gain\nb = { module = \"std.gain\", db = -6 }\nc = { module = \"std.lag\" }\nout = { module = \"std.audio_out\", gain = 0.5 }\n";
+
 const SECTIONS: &str = "[instances.a]\nmodule = \"std.lfo\"\nfreq_hz = 1\n\n# the gain\n[instances.b]\nmodule = \"std.gain\"\ndb = -6\n\n[instances.c]\nmodule = \"std.lag\"\n\n[instances.out]\nmodule = \"std.audio_out\"\ngain = 0.5\n";
+
 const MULTI: &str = "\n[wiring]\nconnections = [\n  { from = \"a.out\", to = \"b.in\" }, # first\n  # the middle one\n  { from = \"b.out\", to = \"c.in\" },\n  { from = \"c.out\", to = \"out.l\" },\n]\n";
+
 const MULTI_NO_COMMA: &str = "\n[wiring]\nconnections = [\n  { from = \"a.out\", to = \"b.in\" }, # first\n  { from = \"b.out\", to = \"c.in\" },\n  { from = \"c.out\", to = \"out.l\" } # last\n]\n";
+
 const SINGLE: &str = "\n[wiring]\nconnections = [{ from = \"a.out\", to = \"b.in\" }, { from = \"b.out\", to = \"c.in\" }, { from = \"c.out\", to = \"out.l\" }]\n";
+
 const EMPTY: &str = "\n[wiring]\nconnections = []\n";
+
 const EMPTY_LINES: &str = "\n[wiring]\nconnections = [\n]\n";
+
 const TABLES: &str = "\n[[wiring.connections]]\nfrom = \"a.out\"\nto = \"b.in\"\n\n# middle\n[[wiring.connections]]\nfrom = \"b.out\"\nto = \"c.in\"\n\n[[wiring.connections]]\nfrom = \"c.out\"\nto = \"out.l\"\nscale = 0.5\n";
+
 const DOTTED: &str = "[instances]\na.module = \"std.lfo\"\na.freq_hz = 1\nb = { module = \"std.gain\", db = -6 }\nc.module = \"std.lag\"\nout = { module = \"std.audio_out\", gain = 0.5 }\n";
+
 const INLINE_ROOT: &str = "instances = { a = { module = \"std.lfo\" }, b = { module = \"std.gain\" }, c = { module = \"std.lag\" }, out = { module = \"std.audio_out\" } }\nwiring = { connections = [{ from = \"a.out\", to = \"b.in\" }, { from = \"b.out\", to = \"c.in\" }, { from = \"c.out\", to = \"out.l\" }] }\n";
 
 /// Every form × connection.add, every connection.remove (first, middle,
@@ -655,6 +667,7 @@ fn an_undo_finds_its_wire_after_an_earlier_one_was_removed() {
         "names the wire it expected: {error}"
     );
 }
+
 /// A hand-written file with a same-endpoint duplicate: removing either
 /// one and its undo and redo are exact (the entry is the edit's index).
 #[test]
@@ -676,207 +689,6 @@ fn duplicates_in_a_file_undo_and_redo_by_index() {
     let redone = apply(&undone.text, None, &undone.inverse, &ctx("")).unwrap();
     assert_eq!(redone.text, patched.text);
     round_trip(&text, None, "", &[remove("a")]);
-}
-
-fn forged_with(edits: &mut Vec<Edit>, t: &str, text: &str) {
-    let p = t.find(text).unwrap();
-    let at = anchor(t, &map(t, &Scheme::LEVEL).unwrap(), p).unwrap();
-    edits.push(Edit::Delete {
-        at,
-        text: text.to_owned(),
-    });
-}
-
-/// auditor-1-004: an op that carries edits may change nothing but what a
-/// forward op changes; the kick lfo comment deleted beside a genuine edit
-/// passes the gap checks and is refused by the forward-pair rule.
-#[test]
-fn forged_edits_are_refused() {
-    let kick = read("projects/kick/project.toml");
-    let lfo = "# 1/29.1 Hz: one cycle every 29.1 s.\n";
-    let refused = |text: &str, op: Op| {
-        let error = apply(text, None, &[op], &ctx("")).unwrap_err();
-        assert_eq!(error.code, "bad-value", "{error}");
-        error.message
-    };
-    // instance.add svf, sent as edits, with the deletion.
-    let added = apply(&kick, None, &[add("svf", "std.svf")], &ctx("")).unwrap();
-    let undone = apply(&added.text, None, &added.inverse, &ctx("")).unwrap();
-    let Op::InstanceAdd {
-        edits: Some(mut edits),
-        ..
-    } = undone.inverse[0].clone()
-    else {
-        panic!("{:?}", undone.inverse);
-    };
-    let mut probe = kick.clone();
-    run_checked(&mut probe, &Scheme::LEVEL, &edits).unwrap();
-    forged_with(&mut edits, &probe, lfo);
-    let mut forged = add("svf", "std.svf");
-    if let Op::InstanceAdd { edits: e, .. } = &mut forged {
-        *e = Some(edits);
-    }
-    assert!(refused(&kick, forged).contains("not instance.add"));
-    // The undo of instance.remove accent, with the deletion.
-    let removed = apply(&kick, None, &[remove("accent")], &ctx("")).unwrap();
-    let Op::InstanceAdd {
-        edits: Some(mut edits),
-        ..
-    } = removed.inverse[0].clone()
-    else {
-        panic!();
-    };
-    let mut probe = removed.text.clone();
-    run_checked(&mut probe, &Scheme::LEVEL, &edits).unwrap();
-    forged_with(&mut edits, &probe, lfo);
-    let mut forged = removed.inverse[0].clone();
-    if let Op::InstanceAdd { edits: e, .. } = &mut forged {
-        *e = Some(edits);
-    }
-    assert!(refused(&removed.text, forged).contains("not instance.add"));
-    // A delete crossing a connection; a cut reaching into the next instance;
-    // an insert inside an entry; bytes that differ.
-    let m = map(&kick, &Scheme::LEVEL).unwrap();
-    let crossing = kick[m.conns[0].range.end..m.conns[1].range.start + 5].to_owned();
-    let with = |edits: Vec<Edit>| Op::ConnectionRemove {
-        from: "transport.beat".into(),
-        to: "drums.trigger".into(),
-        edits: Some(edits),
-    };
-    let delete = Edit::Delete {
-        at: Pos {
-            item: Item::Connection(0),
-            offset: 0,
-        },
-        text: crossing,
-    };
-    assert!(refused(&kick, with(vec![delete])).contains("crosses an entry"));
-    let lfo_end = m
-        .entries
-        .iter()
-        .find(|e| e.name == "lfo")
-        .unwrap()
-        .range
-        .end;
-    let accent = m
-        .entries
-        .iter()
-        .find(|e| e.name == "accent")
-        .unwrap()
-        .range
-        .start;
-    let cut = Edit::Cut {
-        item: Item::Instance("lfo".into(), 0),
-        before: String::new(),
-        after: kick[lfo_end..accent + 3].to_owned(),
-        entry: None,
-    };
-    let op = Op::InstanceRemove {
-        name: "lfo".into(),
-        edits: Some(vec![cut]),
-        layout: None,
-    };
-    assert!(refused(&kick, op).contains("another entry"));
-    let inside = Edit::Insert {
-        at: Pos {
-            item: Item::Connection(0),
-            offset: 0,
-        },
-        text: "x".into(),
-    };
-    let op = Op::InstanceAdd {
-        name: "svf".into(),
-        module: "std.svf".into(),
-        params: BTreeMap::new(),
-        x: None,
-        y: None,
-        edits: Some(vec![
-            Edit::Insert {
-                at: Pos {
-                    item: Item::Instance("lfo".into(), 0),
-                    offset: 0,
-                },
-                text: "!".into(),
-            },
-            inside,
-        ]),
-        layout: None,
-    };
-    refused(&kick, op);
-    let differ = Edit::Delete {
-        at: Pos {
-            item: Item::File,
-            offset: 0,
-        },
-        text: "# not the first line\n".into(),
-    };
-    assert!(refused(&kick, with(vec![differ])).contains("differ"));
-}
-
-/// Layout edits are bound the same way: exactly the op's instance's
-/// position at the op's level.
-#[test]
-fn layout_edits_touching_another_position_are_refused() {
-    let text = format!("{HEAD}{INST}{MULTI}");
-    let file = "[top]\na = { x = 1, y = 2 }\nb = { x = 3, y = 4 }\n";
-    let removed = apply(&text, Some(file), &[remove("a")], &ctx("")).unwrap();
-    let Op::InstanceAdd {
-        layout: Some(layout),
-        edits,
-        ..
-    } = removed.inverse[0].clone()
-    else {
-        panic!();
-    };
-    // The genuine undo, plus b's position deleted.
-    let mut probe = removed.positions.clone().unwrap();
-    let mut forged = layout.clone();
-    run_checked(&mut probe, &positions_scheme(""), &forged.edits).unwrap();
-    let p = probe.find("b = { x = 3, y = 4 }\n").unwrap();
-    let at = anchor(&probe, &map(&probe, &positions_scheme("")).unwrap(), p).unwrap_or(Pos {
-        item: Item::Instance("a".into(), 0),
-        offset: 1,
-    });
-    forged.edits.push(Edit::Delete {
-        at,
-        text: "b = { x = 3, y = 4 }\n".into(),
-    });
-    let op = Op::InstanceAdd {
-        name: "a".into(),
-        module: "std.lfo".into(),
-        params: BTreeMap::new(),
-        x: Some(1.0),
-        y: Some(2.0),
-        edits,
-        layout: Some(forged),
-    };
-    let error = apply(&removed.text, removed.positions.as_deref(), &[op], &ctx("")).unwrap_err();
-    assert_eq!(error.code, "bad-value", "{error}");
-    // `created` keeps a file that still holds text.
-    let added = apply(
-        &text,
-        Some(file),
-        &[Op::InstanceAdd {
-            name: "svf".into(),
-            module: "std.svf".into(),
-            params: BTreeMap::new(),
-            x: Some(0.0),
-            y: Some(0.0),
-            edits: None,
-            layout: None,
-        }],
-        &ctx(""),
-    )
-    .unwrap();
-    let mut inverse = added.inverse.clone();
-    if let Op::InstanceRemove {
-        layout: Some(l), ..
-    } = &mut inverse[0]
-    {
-        l.created = true;
-    }
-    let undone = apply(&added.text, added.positions.as_deref(), &inverse, &ctx("")).unwrap();
-    assert_eq!(undone.positions.as_deref(), Some(file));
 }
 
 /// auditor-1-002: an instance written as dotted keys among other entries
@@ -912,90 +724,4 @@ fn an_interleaved_dotted_instance_round_trips() {
         "",
         &[add("svf", "std.svf"), connect("a.out", "out.r")],
     );
-}
-
-/// auditor-1-006 / auditor-2: malformed untrusted offsets and ranges (a
-/// position inside a multi-byte character, an offset that overflows, a range
-/// past either end) are refused with bad-value, never a panic.
-#[test]
-fn malformed_offsets_are_refused_never_a_panic() {
-    let kick = read("projects/kick/project.toml");
-    let text = format!("# é\n{kick}");
-    let refuse = |op: Op| {
-        let error = apply(&text, None, &[op], &ctx("")).unwrap_err();
-        assert_eq!(error.code, "bad-value", "{error}");
-    };
-    let add_with = |edits: Vec<Edit>| Op::InstanceAdd {
-        name: "svf".into(),
-        module: "std.svf".into(),
-        params: BTreeMap::new(),
-        x: None,
-        y: None,
-        edits: Some(edits),
-        layout: None,
-    };
-    let lfo = || Item::Instance("lfo".into(), 0);
-    let at = |item: Item, offset: usize| Pos { item, offset };
-    // An insert at byte 3 splits é.
-    refuse(add_with(vec![Edit::Insert {
-        at: at(Item::File, 3),
-        text: "x".into(),
-    }]));
-    // Offsets that overflow.
-    refuse(add_with(vec![Edit::Insert {
-        at: at(lfo(), usize::MAX),
-        text: "x".into(),
-    }]));
-    refuse(add_with(vec![Edit::Delete {
-        at: at(lfo(), usize::MAX),
-        text: "x".into(),
-    }]));
-    // A delete starting on ± (kick's "decay 420 ms ± 120 ms") whose one byte ends inside it.
-    let p = text.find('±').unwrap();
-    let m = map(&text, &Scheme::LEVEL).unwrap();
-    let on = anchor(&text, &m, p).unwrap();
-    refuse(add_with(vec![Edit::Delete {
-        at: on.clone(),
-        text: "x".into(),
-    }]));
-    // A delete starting inside ±.
-    refuse(add_with(vec![Edit::Delete {
-        at: Pos {
-            offset: on.offset + 1,
-            ..on
-        },
-        text: "x".into(),
-    }]));
-    // A delete past the end; a cut whose before reaches before the file.
-    refuse(add_with(vec![Edit::Delete {
-        at: at(Item::File, text.len() - 1),
-        text: "xx".into(),
-    }]));
-    refuse(Op::InstanceRemove {
-        name: "lfo".into(),
-        edits: Some(vec![Edit::Cut {
-            item: lfo(),
-            before: "x".repeat(text.len() + 1),
-            after: String::new(),
-            entry: None,
-        }]),
-        layout: None,
-    });
-    refuse(Op::InstanceRemove {
-        name: "lfo".into(),
-        edits: Some(vec![Edit::Cut {
-            item: lfo(),
-            before: String::new(),
-            after: "x".repeat(text.len()),
-            entry: None,
-        }]),
-        layout: None,
-    });
-    // Items: a piece number reads back, a bad one is refused.
-    assert!("instance:a#x".parse::<Item>().is_err());
-    assert_eq!(
-        "instance:a#2".parse::<Item>().unwrap(),
-        Item::Instance("a".into(), 2)
-    );
-    assert_eq!(Item::Instance("a".into(), 0).to_string(), "instance:a");
 }

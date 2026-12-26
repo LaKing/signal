@@ -24,6 +24,7 @@
 mod app_mode;
 mod audition;
 mod clients;
+mod config;
 mod controls;
 mod failure;
 mod files;
@@ -38,6 +39,7 @@ mod schematic_edits;
 mod scope;
 mod setup_keys;
 mod snapshotting;
+mod start;
 mod subs;
 mod watch;
 mod writer;
@@ -48,22 +50,20 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use signal_audio::DeviceInfo;
 use signal_core::Registry;
-use signal_engine::{Provenance, Report, RtOptions, RunnerStatus};
+use signal_engine::{Provenance, Report, RtOptions};
 use signal_graph::ExecutionPlan;
 use signal_output::{Controller, Meter, ScopeBlock, VectorSnapshot};
 use signal_project::Diagnostic;
-use signal_project::archive::TempProject;
 use signal_project::live::{FolderState, ProjectWatcher};
-use signal_project::session::LiveRecorder;
 use signal_project::transaction::{self};
 
 use crate::PROTOCOL;
 use crate::app::{self};
-use crate::keys::{self, Keys};
+use crate::keys::Keys;
 use crate::panel::Panel;
 use crate::player::Backend;
-use crate::server::{Inbound, Server, ServerOptions};
-use crate::setup::{DEFAULT_BUFFER, Setup, SetupFile, Window};
+use crate::server::{Inbound, Server};
+use crate::setup::{Setup, SetupFile, Window};
 use crate::start_guard::StartGuard;
 
 use app_mode::{AppMode, app_only, power_json};
@@ -78,133 +78,10 @@ use run::{Muted, Run};
 use subs::Subscriptions;
 use writer::{Outcome, WriteCtx};
 
+pub use config::{AppHostConfig, Edits, Finished, FirstRun, HostConfig, ProjectStatus};
+
 /// Client messages handled per step at most.
 const MESSAGES_PER_STEP: usize = 256;
-
-/// How the first run plays: `signal play`'s driver options.
-#[derive(Clone, Debug)]
-pub struct FirstRun {
-    /// The output device's name (CoreAudio); the default output without.
-    pub device: Option<String>,
-    /// The buffer to request, in frames.
-    pub buffer: u32,
-    /// Threads per block (0: the default).
-    pub threads: u32,
-}
-
-/// What a [`Host`] runs.
-pub struct HostConfig {
-    /// The project folder.
-    pub dir: PathBuf,
-    /// The project as given: `dir`, or the `.signal` file `dir` was unpacked
-    /// from. A `project.open` of it reopens it (M2.8-12); nothing else opens.
-    pub source: PathBuf,
-    /// The temporary folder a `.signal` file was unpacked into, kept (and
-    /// removed) with the host.
-    pub temporary: Option<TempProject>,
-    /// The modules.
-    pub registry: Registry,
-    /// The Setup file `setup.*` reads and writes.
-    pub setup_path: PathBuf,
-    /// CoreAudio, or the null driver with a device list.
-    pub backend: Backend,
-    /// The first run's driver options; `setup.apply` plays with the Setup's.
-    pub first: FirstRun,
-    /// The workers' wake policy, computation and trace.
-    pub rt: RtOptions,
-    /// Record delivered results of latent modules in the session.
-    pub boundary_data: bool,
-    /// The run records a session or its audio: `setup.apply` saves the
-    /// Setup but does not restart it.
-    pub recording: bool,
-    /// The session's provenance.
-    pub provenance: Provenance,
-    /// The compute inventory for `setup.devices`.
-    pub compute: Vec<String>,
-    /// The servers.
-    pub server: ServerOptions,
-    /// The output ceiling of every run ([`signal_output::Runner::set_ceiling`]):
-    /// `signal mcp`'s `--max-gain`; `None` for `signal ui` and the app.
-    pub ceiling: Option<f64>,
-}
-
-/// What Signal.app's server runs ([`Host::new_app`]): the Setup file, the
-/// project folder to open (else the Setup's last project), the modules,
-/// the devices, the compute inventory and the servers.
-pub struct AppHostConfig {
-    /// The Setup file the app reads and writes.
-    pub setup_path: PathBuf,
-    /// The project folder or `.signal` file to open at start (else the
-    /// Setup's last one).
-    pub project: Option<PathBuf>,
-    /// Where opened `.signal` files are unpacked
-    /// ([`document::open_root`](crate::document::open_root)).
-    pub open_root: PathBuf,
-    /// The modules.
-    pub registry: Registry,
-    /// CoreAudio, or the null driver with a device list.
-    pub backend: Backend,
-    /// The compute inventory for `setup.devices`.
-    pub compute: Vec<String>,
-    /// The servers (`project_ui` is the open project's, set by the host).
-    pub server: ServerOptions,
-    /// Whether the open project plays whenever the app is switched on (ADR
-    /// 0033: Signal.app has no Play or Stop; a project starts and stops from
-    /// its own transport): at start, after a project opens, and when the
-    /// app is switched on again. Signal.app sets it; `false` starts
-    /// stopped, as before, for clients that play and stop themselves.
-    pub plays: bool,
-}
-
-/// What opening another project (or quitting) does with an edited `.signal`
-/// project's changes (M2.8-12): nothing is let go unless asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edits {
-    /// Refuse while edited (`edited`), so the caller asks first.
-    Ask,
-    /// Save them to the file first.
-    Save,
-    /// Let them go.
-    Discard,
-}
-
-/// The open project as the window shows it (its title, the close prompt).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectStatus {
-    /// The folder the project plays from (a `.signal` file's working folder).
-    pub dir: PathBuf,
-    /// The `.signal` file, for one.
-    pub file: Option<PathBuf>,
-    /// Its name: the file's stem, or the folder's name.
-    pub name: String,
-    /// The working folder differs from the file.
-    pub edited: bool,
-    /// How many parameters are unsaved (live values the files do not hold,
-    /// `unsaved`'s `count`).
-    pub unsaved: usize,
-}
-
-impl ProjectStatus {
-    /// Whether File ▸ Revert to Saved… applies: a `.signal` project with
-    /// changes since it was last saved or opened (edited, or unsaved live
-    /// values). A folder project is written straight to its files, so it
-    /// has no saved version to go back to.
-    pub fn revertible(&self) -> bool {
-        self.file.is_some() && (self.edited || self.unsaved > 0)
-    }
-}
-
-/// What a stopped host leaves: the recorder and the runner's last status.
-pub struct Finished {
-    /// The session recorder.
-    pub live: LiveRecorder,
-    /// The runner's status as it stopped.
-    pub status: RunnerStatus,
-    /// Samples clipped.
-    pub clipped: u64,
-    /// Meters dropped.
-    pub meter_overflows: u64,
-}
 
 /// The protocol's host.
 pub struct Host {
@@ -330,219 +207,6 @@ fn lines(diagnostics: &[Diagnostic]) -> String {
 }
 
 impl Host {
-    /// Starts the servers and plays the project with `config.first`.
-    pub fn new(config: HostConfig) -> Result<Host, String> {
-        let server = Server::start(&config.server)
-            .map_err(|error| format!("the UI server did not start: {error}"))?;
-        Host::with_server(config, server)
-    }
-
-    /// In process (`in-process`: `signal mcp` and the tests): a host whose servers bind nothing; clients connect with
-    /// [`connect_local`](Host::connect_local) and are served by the same
-    /// WebSocket connection code as over TCP.
-    #[cfg(feature = "in-process")]
-    pub fn new_local(config: HostConfig) -> Result<Host, String> {
-        let server = Server::start_local(&config.server)
-            .map_err(|error| format!("the UI server did not start: {error}"))?;
-        Host::with_server(config, server)
-    }
-
-    /// In process (`in-process`): a new client's end of an in-process connection (a
-    /// [`new_local`](Host::new_local) host's only way in).
-    #[cfg(feature = "in-process")]
-    pub fn connect_local(&self) -> crate::LocalStream {
-        self.server.connect_local()
-    }
-
-    /// In process (`in-process`): a new HTTP client's end of an in-process connection,
-    /// served by the HTTP workers (its requests carry `Host: 127.0.0.1:0`).
-    #[cfg(feature = "in-process")]
-    pub fn connect_local_http(&self) -> crate::LocalStream {
-        self.server.local_connector().connect_http()
-    }
-
-    /// Signal.app's server (app mode): starts the servers, opens the project
-    /// (else the Setup's last one) without playing it.
-    pub fn new_app(config: AppHostConfig) -> Result<Host, String> {
-        let server = Server::start(&config.server)
-            .map_err(|error| format!("the UI server did not start: {error}"))?;
-        Ok(Host::with_app(config, server))
-    }
-
-    /// In process (`in-process`): [`new_app`](Host::new_app) with servers that bind
-    /// nothing (clients connect in process).
-    #[cfg(feature = "in-process")]
-    pub fn new_app_local(config: AppHostConfig) -> Result<Host, String> {
-        let server = Server::start_local(&config.server)
-            .map_err(|error| format!("the UI server did not start: {error}"))?;
-        Ok(Host::with_app(config, server))
-    }
-
-    fn with_app(config: AppHostConfig, server: Server) -> Host {
-        let AppHostConfig {
-            setup_path,
-            project,
-            open_root,
-            registry,
-            backend,
-            compute,
-            server: options,
-            plays,
-        } = config;
-        // App mode plays every run from the Setup (`app::start`): the
-        // first run's options and `rt` are not used.
-        let config = HostConfig {
-            dir: PathBuf::new(),
-            source: PathBuf::new(),
-            temporary: None,
-            registry,
-            setup_path,
-            backend,
-            first: FirstRun {
-                device: None,
-                buffer: DEFAULT_BUFFER,
-                threads: 0,
-            },
-            rt: RtOptions::default(),
-            boundary_data: false,
-            recording: false,
-            provenance: Provenance::default(),
-            compute,
-            server: options,
-            ceiling: None,
-        };
-        let mode = AppMode {
-            plays,
-            ..AppMode::default()
-        };
-        let mut host = Host::blank(config, server, Some(mode));
-        host.opening.open_root = open_root;
-        let asked = project.is_some();
-        if let Some(path) = app::initial_project(project, &host.setup) {
-            // One asked for is opened whatever the last start did.
-            let guarded = if asked {
-                Ok(None)
-            } else {
-                StartGuard::enter(&host.setup_path, &path).map(Some)
-            };
-            let opened = guarded.and_then(|guard| {
-                if let Some(mode) = host.app.as_mut() {
-                    mode.starting = guard;
-                }
-                host.open_path(&path)
-            });
-            // A refused .signal opens nothing; the window says why.
-            if let Err(message) = opened {
-                if let Some(mode) = host.app.as_mut() {
-                    mode.message = Some(message);
-                }
-            } else {
-                // Saved with the next change to the Setup.
-                app::opened(&mut host.setup, path);
-                host.autoplay();
-            }
-        }
-        host.sync_scope();
-        host
-    }
-
-    fn with_server(config: HostConfig, server: Server) -> Result<Host, String> {
-        let mut host = Host::blank(config, server, None);
-        let (run, notes) = host.build(true)?;
-        host.messages.extend(notes);
-        host.install(run);
-        host.sync_scope();
-        Ok(host)
-    }
-
-    fn blank(config: HostConfig, server: Server, app: Option<AppMode>) -> Host {
-        let (setup, setup_problems, setup_file) = SetupFile::load(&config.setup_path);
-        let keys_file = keys::keys_path(&config.setup_path);
-        let keys_stamp = keys::stamp(&keys_file);
-        let keys = Keys::load(&keys_file);
-        let mut host = Host {
-            registry: config.registry,
-            setup_path: config.setup_path,
-            setup,
-            setup_problems,
-            setup_file,
-            backend: config.backend,
-            devices: Vec::new(),
-            devices_error: None,
-            devices_seen: None,
-            devices_looked: Instant::now(),
-            compute: config.compute,
-            first: config.first,
-            rt: config.rt,
-            boundary_data: config.boundary_data,
-            recording: config.recording,
-            provenance: config.provenance,
-            ceiling: config.ceiling,
-            server,
-            run: None,
-            panel: Panel::default(),
-            plan: None,
-            rate: 0,
-            clients: Clients::default(),
-            subs: Subscriptions::default(),
-            live: LiveState::default(),
-            reports: Vec::new(),
-            muted: Vec::new(),
-            sleeps: Vec::new(),
-            meters: Vec::new(),
-            inputs: Vec::new(),
-            blocks: Vec::new(),
-            snapshots: Vec::new(),
-            writes: 0,
-            messages: Vec::new(),
-            app,
-            opening: Opening {
-                dir: config.dir,
-                // Unique across runs of the app (a page reconnecting to a new
-                // run never matches an old opening); no semantics depend on it.
-                generation: SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(1)),
-                source: config.source,
-                temporary: config.temporary,
-                open_root: PathBuf::new(),
-                document: None,
-                local_id: None,
-                restorable: std::collections::HashSet::new(),
-            },
-            saves: Vec::new(),
-            folder_save: None,
-            auditions: Auditions::default(),
-            unsaved_pushed: None,
-            graph_pushed: None,
-            graph_stopped: None,
-            graph_playing: None,
-            counts: (0, 0, 0),
-            reloads: 0,
-            #[cfg(feature = "test-hooks")]
-            before_lock: None,
-            idle_watch: None,
-            keys,
-            keys_stamp,
-            keys_polled: Instant::now(),
-            keys_version: 0,
-            queue: LockQueue::default(),
-            unloaded: None,
-        };
-        for problem in host.keys.report() {
-            host.messages.push(format!("keys: {problem}"));
-        }
-        // `signal ui` of a `.signal` file: its machine-local state.
-        host.identify();
-        // The watch's first look goes with the list, so a change before
-        // the next look is one (the review of 3f07c04).
-        if matches!(host.backend, Backend::CoreAudio) {
-            host.devices_seen = signal_audio::devices_seen();
-        }
-        host.list_devices();
-        host
-    }
-
     /// The URL to open: the page, with the WebSocket port and the session
     /// token in its fragment.
     pub fn url(&self) -> String {

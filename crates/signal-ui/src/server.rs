@@ -29,48 +29,53 @@
 //! connection is dropped for want of a refusal thread. Every one of these
 //! threads ends on its own; none is joined.
 
-use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{
-    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
-};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
-use tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tungstenite::protocol::WebSocketConfig;
-use tungstenite::protocol::frame::CloseFrame;
-use tungstenite::protocol::frame::coding::CloseCode;
-use tungstenite::{Error as WsError, Message, WebSocket};
-
-use crate::PROTOCOL;
 use crate::bindings::MAIN_PANEL;
 use crate::http::{self, Files, HttpConnection};
+use std::fs;
+use std::io;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+mod accept;
+mod connection;
+#[cfg(test)]
+mod tests;
+
+use accept::{Accept, refusers};
+pub(crate) use connection::Transport;
 
 /// How long a connection has, from its acceptance, for its handshake and
 /// `hello` with the token, however slowly it sends them.
 const ADMISSION_DEADLINE: Duration = Duration::from_secs(5);
+
 /// A read's timeout before `hello`: how often the deadline and the stop are
 /// looked at.
 const HANDSHAKE_POLL: Duration = Duration::from_millis(50);
+
 /// A client thread's read timeout: how often it looks at its queue.
 pub(crate) const CLIENT_POLL: Duration = Duration::from_millis(5);
+
 /// A client whose socket takes nothing for this long is disconnected.
 const WRITE_STALL: Duration = Duration::from_secs(2);
+
 /// How long one write to a client's socket may wait, so its thread goes on
 /// reading while the socket takes nothing.
 const WRITE_POLL: Duration = Duration::from_millis(100);
+
 /// The most a client's WebSocket holds unwritten: one message beyond what
 /// the socket took (`drain`), and never more than this.
 const MAX_WRITE_BUFFER: usize = 4 << 20;
+
 /// The largest message a client may send (but a `pattern.write`); a larger
 /// one closes the connection. Before `hello` every message is held to it.
 pub(crate) const MAX_MESSAGE: usize = 64 << 10;
+
 /// The largest `pattern.write` a client may send once it said `hello`
 /// (external review, 2026-10-31): a pattern at the format's capacity,
 /// 16,384 notes (`signal_project::pattern::MAX_NOTES`), as the editor writes
@@ -78,6 +83,7 @@ pub(crate) const MAX_MESSAGE: usize = 64 << 10;
 /// A larger message, or a message over [`MAX_MESSAGE`] that is not a
 /// `pattern.write`, closes the connection.
 pub(crate) const MAX_PATTERN_MESSAGE: usize = 4 << 20;
+
 /// The bytes of messages over [`MAX_MESSAGE`] from all clients that the
 /// host holds at once, from the client thread's read until the message has
 /// been handled: in the inbound queue, or waiting behind the writer lock as
@@ -89,14 +95,19 @@ pub(crate) const MAX_PATTERN_MESSAGE: usize = 4 << 20;
 /// [`MAX_CLIENTS`] × [`MAX_PATTERN_MESSAGE`] (the WebSocket's own limit
 /// bounds what it reads).
 const LARGE_INBOUND: usize = 4 * MAX_PATTERN_MESSAGE;
+
 /// Messages from all clients waiting for the control thread.
 const INBOUND: usize = 1024;
+
 /// WebSocket connections with a thread, those before `hello` included.
 pub const MAX_CLIENTS: usize = 32;
+
 /// Threads that refuse the connections past [`MAX_CLIENTS`].
 pub(crate) const REFUSERS: usize = 2;
+
 /// Connections waiting for a refusal thread.
 pub(crate) const REFUSAL_QUEUE: usize = 16;
+
 /// How long a refusal may take: the handshake, the reason, the close.
 pub(crate) const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
 
@@ -558,516 +569,6 @@ impl LocalConnector {
     }
 }
 
-/// The WebSocket's accept loop.
-struct Accept {
-    token: String,
-    panel: PanelTokens,
-    inbound: SyncSender<Inbound>,
-    queue: usize,
-    http_port: u16,
-    remote: bool,
-    stop: Arc<AtomicBool>,
-    next: Arc<AtomicU64>,
-    /// Connections with a thread ([`MAX_CLIENTS`]).
-    clients: Arc<AtomicUsize>,
-    /// The bytes of large messages waiting ([`LARGE_INBOUND`]).
-    large: Arc<AtomicUsize>,
-    /// The admission deadline in microseconds ([`ADMISSION_DEADLINE`]).
-    admission: AtomicU64,
-    /// Connections past the limit, for the refusal threads.
-    refusals: SyncSender<Box<dyn Transport>>,
-}
-
-/// A connection's place among the [`MAX_CLIENTS`], given back when its
-/// thread ends (or is never started).
-struct Place(Arc<AtomicUsize>);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Starts the [`REFUSERS`] refusal threads (detached; each ends on stop or
-/// when the servers are gone) and returns their queue.
-fn refusers(
-    http_port: u16,
-    remote: bool,
-    stop: &Arc<AtomicBool>,
-) -> io::Result<SyncSender<Box<dyn Transport>>> {
-    let (refusals, waiting) = sync_channel::<Box<dyn Transport>>(REFUSAL_QUEUE);
-    let waiting = Arc::new(Mutex::new(waiting));
-    for k in 0..REFUSERS {
-        let waiting = Arc::clone(&waiting);
-        let stop = Arc::clone(stop);
-        thread::Builder::new()
-            .name(format!("signal-ui-refuse-{k}"))
-            .spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    let next = waiting
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .recv_timeout(Duration::from_millis(10));
-                    match next {
-                        Ok(stream) => refuse(stream, http_port, remote, &stop),
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-            })?;
-    }
-    Ok(refusals)
-}
-
-/// A stream with an absolute deadline: until it is lifted (`until: None`),
-/// a read or write that times out is tried again, and every one fails once
-/// `until` has passed or the servers stop. So a client sending its handshake
-/// a byte at a time holds its thread (a refusal's or its own, before
-/// `hello`) no longer than the deadline, whatever the stream's own timeouts.
-struct Deadline<S> {
-    stream: S,
-    until: Option<Instant>,
-    stop: Arc<AtomicBool>,
-}
-
-impl<S: Read + Write> Deadline<S> {
-    fn within<T>(&mut self, mut io: impl FnMut(&mut S) -> io::Result<T>) -> io::Result<T> {
-        let Some(until) = self.until else {
-            return io(&mut self.stream);
-        };
-        loop {
-            if Instant::now() >= until || self.stop.load(Ordering::Relaxed) {
-                return Err(io::Error::from(ErrorKind::TimedOut));
-            }
-            match io(&mut self.stream) {
-                Err(e) if would_block(&e) || e.kind() == ErrorKind::Interrupted => {}
-                other => return other,
-            }
-        }
-    }
-}
-
-impl<S: Read + Write> Read for Deadline<S> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.within(|s| s.read(buf))
-    }
-}
-
-impl<S: Read + Write> Write for Deadline<S> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.within(|s| s.write(buf))
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.within(|s| s.flush())
-    }
-}
-
-/// Refuses a connection past [`MAX_CLIENTS`]: its handshake (the Origin
-/// rule as for any client), the `too-many-clients` error, and a close with
-/// code 1013 and that reason, within [`REFUSAL_DEADLINE`].
-fn refuse(stream: Box<dyn Transport>, http_port: u16, remote: bool, stop: &Arc<AtomicBool>) {
-    let poll = Some(HANDSHAKE_POLL);
-    if stream.read_timeout(poll).is_err() || stream.write_timeout(poll).is_err() {
-        return;
-    }
-    let stream = Deadline {
-        stream,
-        until: Some(Instant::now() + REFUSAL_DEADLINE),
-        stop: Arc::clone(stop),
-    };
-    let Some(mut ws) = handshake(stream, http_port, remote) else {
-        return;
-    };
-    let message = format!("at most {MAX_CLIENTS} clients are connected; try again later");
-    let _ = ws.send(Message::text(error_text("too-many-clients", &message)));
-    let _ = ws.close(Some(CloseFrame {
-        code: CloseCode::Again,
-        reason: "too-many-clients".into(),
-    }));
-    // Let the close go out: the stream waits for it up to the deadline.
-    let _ = ws.flush();
-    ws.get_mut().stream.finish();
-}
-
-impl Accept {
-    fn run(&self, listener: &TcpListener) {
-        while !self.stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if stream.set_nonblocking(false).is_ok() {
-                        self.spawn(stream);
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    }
-
-    /// A client thread for an accepted connection, while fewer than
-    /// [`MAX_CLIENTS`] have one; else it goes to the refusal threads,
-    /// waiting (until stop) while their queue is full.
-    fn spawn<S: Transport>(&self, stream: S) {
-        let admitted = self
-            .clients
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < MAX_CLIENTS).then_some(n + 1)
-            })
-            .is_ok();
-        if !admitted {
-            let mut stream: Box<dyn Transport> = Box::new(stream);
-            loop {
-                match self.refusals.try_send(stream) {
-                    Ok(()) | Err(TrySendError::Disconnected(_)) => return,
-                    Err(TrySendError::Full(back)) => {
-                        if self.stop.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        stream = back;
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                }
-            }
-        }
-        let place = Place(Arc::clone(&self.clients));
-        let admission = Duration::from_micros(self.admission.load(Ordering::Relaxed));
-        let until = Instant::now() + admission;
-        let client = self.next.fetch_add(1, Ordering::Relaxed);
-        let connection = Connection {
-            client,
-            token: self.token.clone(),
-            panel: self.panel.clone(),
-            inbound: self.inbound.clone(),
-            large: Arc::clone(&self.large),
-            own: Arc::new(AtomicBool::new(false)),
-            queue: self.queue,
-            http_port: self.http_port,
-            remote: self.remote,
-            stop: Arc::clone(&self.stop),
-        };
-        // Detached: it ends on its own (stop, eviction, a closed or stalled
-        // socket), and gives its place back (as does a thread not started).
-        let _ = thread::Builder::new()
-            .name(format!("signal-ui-client-{client}"))
-            .spawn(move || {
-                let _place = place;
-                connection.run(stream, until);
-            });
-    }
-}
-
-/// A client connection's byte stream: TCP, or (test hooks) in-process.
-pub(crate) trait Transport: Read + Write + Send + 'static {
-    /// How long a read waits.
-    fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    /// How long a write waits.
-    fn write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    /// An HTTP response is complete: the client reads to its end.
-    fn finish(&self) {}
-}
-
-impl Transport for TcpStream {
-    fn read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(timeout)
-    }
-    fn write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.set_write_timeout(timeout)
-    }
-    fn finish(&self) {
-        let _ = self.shutdown(Shutdown::Write);
-    }
-}
-
-/// One client's thread.
-struct Connection {
-    client: u64,
-    token: String,
-    panel: PanelTokens,
-    inbound: SyncSender<Inbound>,
-    large: Arc<AtomicUsize>,
-    /// Whether this client holds a large message ([`Permit`]).
-    own: Arc<AtomicBool>,
-    queue: usize,
-    http_port: u16,
-    remote: bool,
-    stop: Arc<AtomicBool>,
-}
-
-/// An error message as the protocol sends it.
-fn error_text(code: &str, message: &str) -> String {
-    json!({"type": "error", "code": code, "message": message}).to_string()
-}
-
-impl Connection {
-    /// Serves a connection admitted with a place, which must have said
-    /// `hello` with the token by `until` ([`ADMISSION_DEADLINE`]).
-    fn run<S: Transport>(self, stream: S, until: Instant) {
-        if stream.read_timeout(Some(HANDSHAKE_POLL)).is_err()
-            || stream.write_timeout(Some(WRITE_POLL)).is_err()
-        {
-            return;
-        }
-        let stream = Deadline {
-            stream,
-            until: Some(until),
-            stop: Arc::clone(&self.stop),
-        };
-        let Some(mut ws) = handshake(stream, self.http_port, self.remote) else {
-            return;
-        };
-        let hello = self.hello(&mut ws);
-        // Said or not, `hello` is over: the refusal below has its own bound,
-        // and the client's reads from now on are the polls of `serve`.
-        ws.get_mut().until = None;
-        let scope = match hello {
-            Ok(scope) => scope,
-            Err(refused) => return Self::refuse(ws, refused),
-        };
-        if ws.get_mut().stream.read_timeout(Some(CLIENT_POLL)).is_err() {
-            return;
-        }
-        // Said `hello`: a `pattern.write` may be larger (checked in `serve`).
-        ws.set_config(|c| {
-            c.max_message_size = Some(MAX_PATTERN_MESSAGE);
-            c.max_frame_size = Some(MAX_PATTERN_MESSAGE);
-        });
-        let (queue, outgoing) = sync_channel(self.queue);
-        let evicted = Arc::new(AtomicBool::new(false));
-        let gate = Arc::new(AtomicBool::new(false));
-        let connected = Inbound::Connected {
-            client: self.client,
-            queue,
-            evicted: Arc::clone(&evicted),
-            gate: Arc::clone(&gate),
-            scope,
-        };
-        if self.inbound.send(connected).is_ok() {
-            self.serve(&mut ws, &outgoing, &evicted, &gate);
-        }
-        let _ = ws.close(None);
-        let _ = ws.flush();
-        let _ = self.inbound.send(Inbound::Gone {
-            client: self.client,
-        });
-    }
-
-    /// A refused `hello`: its error, then the close with its code.
-    fn refuse<S: Read + Write>(
-        mut ws: WebSocket<S>,
-        (code, close, message): (&'static str, CloseCode, String),
-    ) {
-        let _ = ws.send(Message::text(error_text(code, &message)));
-        let _ = ws.close(Some(CloseFrame {
-            code: close,
-            reason: code.to_owned().into(),
-        }));
-        // Let the close go out.
-        let until = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < until && ws.flush().is_err() {}
-    }
-
-    /// The first message: `hello` with the protocol version and a token,
-    /// the session's ([`Scope::App`]) or the current project's panel token
-    /// ([`Scope::Project`], ADR 0053).
-    fn hello<S: Read + Write>(
-        &self,
-        ws: &mut WebSocket<S>,
-    ) -> Result<Scope, (&'static str, CloseCode, String)> {
-        let unauthorized = |message: &str| ("unauthorized", CloseCode::Policy, message.to_owned());
-        let text = match ws.read() {
-            Ok(Message::Text(text)) => text.to_string(),
-            Ok(_) => return Err(unauthorized("the first message must be hello")),
-            Err(_) => return Err(unauthorized("no hello")),
-        };
-        let hello: Value = serde_json::from_str(&text).map_err(|_| unauthorized("not JSON"))?;
-        if hello.get("type").and_then(Value::as_str) != Some("hello") {
-            return Err(unauthorized("the first message must be hello"));
-        }
-        let token = hello.get("token").and_then(Value::as_str).unwrap_or("");
-        let scope = if same(token, &self.token) {
-            Scope::App
-        } else if let Some(identity) = self.panel.admits(token) {
-            Scope::Project(identity)
-        } else {
-            return Err(unauthorized("bad token"));
-        };
-        if hello.get("protocol").and_then(Value::as_u64) != Some(u64::from(PROTOCOL)) {
-            return Err((
-                "protocol",
-                CloseCode::Protocol,
-                format!("this server speaks protocol {PROTOCOL}"),
-            ));
-        }
-        Ok(scope)
-    }
-
-    fn serve<S: Read + Write>(
-        &self,
-        ws: &mut WebSocket<S>,
-        outgoing: &Receiver<Outbound>,
-        evicted: &AtomicBool,
-        gate: &AtomicBool,
-    ) {
-        let mut stalled: Option<Instant> = None;
-        loop {
-            if self.stop.load(Ordering::Relaxed) || evicted.load(Ordering::Relaxed) {
-                return;
-            }
-            // The writer gate (test hooks): hold the queue unwritten.
-            if !gate.load(Ordering::Relaxed) && !drain(ws, outgoing, &mut stalled, Instant::now()) {
-                return;
-            }
-            match ws.read() {
-                Ok(Message::Text(text)) => {
-                    let permit = if text.len() > MAX_MESSAGE {
-                        if !is_pattern_write(&text) {
-                            return;
-                        }
-                        match self.room(ws, outgoing, &mut stalled, evicted, gate, text.len()) {
-                            Some(permit) => Some(permit),
-                            None => return,
-                        }
-                    } else {
-                        None
-                    };
-                    let message = Inbound::Text {
-                        client: self.client,
-                        text: text.to_string(),
-                        permit,
-                    };
-                    if self.inbound.send(message).is_err() {
-                        return;
-                    }
-                }
-                Ok(Message::Close(_)) => return,
-                Ok(_) => {}
-                Err(WsError::Io(e)) if would_block(&e) => {}
-                Err(_) => return,
-            }
-        }
-    }
-}
-
-impl Connection {
-    /// Waits for room for a large message of `bytes` ([`LARGE_INBOUND`]),
-    /// writing what is queued for the client meanwhile; None when the
-    /// client is to go (stop, eviction, a stalled socket).
-    fn room<S: Read + Write>(
-        &self,
-        ws: &mut WebSocket<S>,
-        outgoing: &Receiver<Outbound>,
-        stalled: &mut Option<Instant>,
-        evicted: &AtomicBool,
-        gate: &AtomicBool,
-        bytes: usize,
-    ) -> Option<Permit> {
-        loop {
-            if let Some(permit) = Permit::take_own(&self.large, &self.own, bytes) {
-                return Some(permit);
-            }
-            if self.stop.load(Ordering::Relaxed) || evicted.load(Ordering::Relaxed) {
-                return None;
-            }
-            if !gate.load(Ordering::Relaxed) && !drain(ws, outgoing, stalled, Instant::now()) {
-                return None;
-            }
-            thread::sleep(CLIENT_POLL);
-        }
-    }
-}
-
-/// The WebSocket handshake, refused (403) for a page of another origin.
-fn handshake<S: Read + Write>(stream: S, http_port: u16, remote: bool) -> Option<WebSocket<S>> {
-    // The refusal's type is tungstenite's handshake callback's.
-    #[allow(clippy::result_large_err)]
-    let check = move |request: &Request, response: Response| {
-        let header = |name: &str| {
-            request
-                .headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        };
-        if origin_allowed(
-            header("origin").as_deref(),
-            header("host").as_deref(),
-            http_port,
-            remote,
-        ) {
-            Ok(response)
-        } else {
-            let mut refusal = ErrorResponse::new(Some("origin not allowed".to_owned()));
-            *refusal.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
-            Err(refusal)
-        }
-    };
-    tungstenite::accept_hdr_with_config(stream, check, Some(config())).ok()
-}
-
-/// The WebSocket configuration: messages from a client up to
-/// [`MAX_MESSAGE`], and at most [`MAX_WRITE_BUFFER`] held unwritten.
-fn config() -> WebSocketConfig {
-    WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE))
-        .max_write_buffer_size(MAX_WRITE_BUFFER)
-}
-
-/// Writes what is queued for a client while its socket takes it: a message,
-/// then a flush, so the WebSocket holds at most one message beyond what the
-/// socket took. A flush the socket does not take stops the drain: the rest
-/// stays in the bounded queue, where the control thread drops data frames
-/// and evicts for a reply. Whether to keep the client: not once its socket
-/// has taken nothing for [`WRITE_STALL`] (as of `now`), nor after an error
-/// or once its queue is dropped (an eviction). A single message larger than
-/// [`MAX_WRITE_BUFFER`] (a large project's `graph`) is taken when nothing is
-/// unwritten, which the flush before it guarantees; the limit is restored
-/// once the socket took it, so a backlog stays bounded.
-fn drain<S: Read + Write>(
-    ws: &mut WebSocket<S>,
-    outgoing: &Receiver<Outbound>,
-    stalled: &mut Option<Instant>,
-    now: Instant,
-) -> bool {
-    loop {
-        match ws.flush() {
-            Ok(()) => {
-                *stalled = None;
-                if ws.get_config().max_write_buffer_size != MAX_WRITE_BUFFER {
-                    ws.set_config(|c| c.max_write_buffer_size = MAX_WRITE_BUFFER);
-                }
-            }
-            Err(WsError::Io(e)) if would_block(&e) => {
-                let since = *stalled.get_or_insert(now);
-                return now.duration_since(since) <= WRITE_STALL;
-            }
-            Err(_) => return false,
-        }
-        let message = match outgoing.try_recv() {
-            Ok(Outbound::Text(text)) => Message::text(text),
-            Ok(Outbound::Binary(bytes)) => Message::binary(bytes),
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        };
-        if message.len() >= MAX_WRITE_BUFFER {
-            let size = message.len() + MAX_WRITE_BUFFER;
-            ws.set_config(|c| c.max_write_buffer_size = size);
-        }
-        match ws.write(message) {
-            // Buffered; the next flush says whether the socket took it.
-            Ok(()) => {}
-            Err(WsError::Io(e)) if would_block(&e) => {}
-            Err(_) => return false,
-        }
-    }
-}
-
-fn would_block(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-}
-
 /// A browser's `Origin` must be the HTTP server's own: a loopback name and
 /// the HTTP port; with remote clients, the host this request was sent to
 /// (its `Host`) and the HTTP port. A client without `Origin` is not a
@@ -1093,123 +594,5 @@ pub(crate) fn origin_allowed(
             .is_some_and(|(host, _)| host == origin_host)
     } else {
         loopback(origin_host)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Large messages waiting hold at most LARGE_INBOUND, given back as
-    /// each is dropped; only a `pattern.write` may be large.
-    #[test]
-    fn large_messages_share_a_bounded_budget() {
-        let held = Arc::new(AtomicUsize::new(0));
-        let permits: Vec<Permit> = (0..4)
-            .map(|_| Permit::take(&held, MAX_PATTERN_MESSAGE).unwrap())
-            .collect();
-        assert!(Permit::take(&held, MAX_MESSAGE + 1).is_none());
-        drop(permits);
-        assert_eq!(held.load(Ordering::SeqCst), 0);
-        assert!(Permit::take(&held, LARGE_INBOUND).is_some());
-        assert_eq!(held.load(Ordering::SeqCst), 0);
-        assert!(is_pattern_write(
-            r#"{"type": "pattern.write", "text": "x"}"#
-        ));
-        assert!(is_pattern_write(
-            r#"{"text": "\"type\"", "type": "pattern.write"}"#
-        ));
-        assert!(!is_pattern_write(r#"{"type": "file.write", "text": "x"}"#));
-        assert!(!is_pattern_write("not json"));
-    }
-    use std::sync::mpsc::TrySendError;
-    use tungstenite::protocol::Role;
-
-    /// A client socket that reads nothing and, unless `takes`, times out on
-    /// every write.
-    struct Socket {
-        takes: bool,
-        written: usize,
-    }
-
-    impl Read for Socket {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::from(ErrorKind::WouldBlock))
-        }
-    }
-
-    impl Write for Socket {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if self.takes {
-                self.written += buf.len();
-                Ok(buf.len())
-            } else {
-                Err(io::Error::from(ErrorKind::TimedOut))
-            }
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn socket(takes: bool) -> WebSocket<Socket> {
-        WebSocket::from_raw_socket(Socket { takes, written: 0 }, Role::Server, Some(config()))
-    }
-
-    /// auditor-1-unbounded-writer: frames keep arriving for a client whose
-    /// writes keep timing out. One message leaves the bounded queue, the rest
-    /// stay there (the control thread's `try_send` drops them), and the
-    /// client goes once its socket has taken nothing for the stall time.
-    #[test]
-    fn a_socket_that_takes_nothing_holds_one_message_and_is_dropped_after_the_stall() {
-        let (queue, outgoing) = sync_channel(8);
-        let mut ws = socket(false);
-        let start = Instant::now();
-        let mut stalled = None;
-        let (mut sent, mut dropped) = (0usize, 0usize);
-        for i in 0..10_000u64 {
-            match queue.try_send(Outbound::Binary(vec![0; 1024])) {
-                Ok(()) => sent += 1,
-                Err(TrySendError::Full(_)) => dropped += 1,
-                Err(TrySendError::Disconnected(_)) => panic!("the queue is gone"),
-            }
-            let now = start + Duration::from_micros(i * 150);
-            assert!(
-                drain(&mut ws, &outgoing, &mut stalled, now),
-                "kept within the stall time"
-            );
-        }
-        let mut left = 0;
-        while outgoing.try_recv().is_ok() {
-            left += 1;
-        }
-        assert_eq!(left, 8, "the queue stays full");
-        assert_eq!(sent - left, 1, "one message taken into the WebSocket");
-        assert_eq!(dropped, 10_000 - sent);
-        assert_eq!(ws.get_ref().written, 0);
-        let late = start + WRITE_STALL + Duration::from_millis(1);
-        assert!(
-            !drain(&mut ws, &outgoing, &mut stalled, late),
-            "dropped after the stall"
-        );
-    }
-
-    #[test]
-    fn a_socket_that_takes_everything_is_drained() {
-        let (queue, outgoing) = sync_channel(8);
-        let mut ws = socket(true);
-        for _ in 0..8 {
-            queue.try_send(Outbound::Text("{}".to_owned())).unwrap();
-        }
-        let mut stalled = None;
-        assert!(drain(&mut ws, &outgoing, &mut stalled, Instant::now()));
-        assert!(outgoing.try_recv().is_err());
-        assert!(ws.get_ref().written >= 8 * 4);
-        assert_eq!(stalled, None);
-        drop(queue);
-        assert!(
-            !drain(&mut ws, &outgoing, &mut stalled, Instant::now()),
-            "a dropped queue (an eviction) ends the client"
-        );
     }
 }

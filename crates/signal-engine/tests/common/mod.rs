@@ -2,16 +2,15 @@
 //! for plans, engines and external events.
 
 // Each test binary uses part of this module.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use signal_core::{
-    Combine, Curve, DirectPrimitive, Direction, Event, EventPayload, EventSink, Feedthrough, Frame,
-    Inputs, InstanceAddress, ModuleDescriptor, ModuleType, Outputs, ParameterDescriptor,
-    PortAddress, PortDescriptor, PortKind, PortShape, PrepareContext, Primitive, Range,
-    RateDivisor, Registry, RngStream, SinkKind, SplitMix64, StateOutputPrimitive,
+    Combine, DirectPrimitive, Direction, Event, EventPayload, EventSink, Feedthrough, Inputs,
+    ModuleDescriptor, ModuleType, Outputs, ParameterDescriptor, PortDescriptor, PortKind,
+    PortShape, PrepareContext, Primitive, Range, RateDivisor, Registry, RngStream, SinkKind,
+    StateOutputPrimitive,
 };
-use signal_engine::{Engine, EngineConfig, ExternalEvent, Schedule};
-use signal_graph::{CompositeDef, ConnectionDef, ExecutionPlan, Exports, InstanceDef, build_plan};
+use signal_graph::ExecutionPlan;
 
 use Direction::{In, Out};
 use PortKind::{Audio, Control, Generic, Trigger};
@@ -190,6 +189,21 @@ macro_rules! direct {
     };
 }
 
+mod latent;
+mod plans;
+mod vectors;
+
+pub use latent::{MIXED_BLOCK, MIXED_LATENT, MixedLatent, latent_registry};
+pub use plans::{
+    addr, base_trace, config_threads, conn, engine, engine_seeded, engine_threads, ext, inst,
+    inst_with, output_trace, plan, port_addr, ramp, random_order, scaled, trace,
+};
+use vectors::{VAdd, VDelay, VGain, VMix, VSpread};
+
+mod delays;
+
+pub use delays::{EVENT_DELAY, EventDelay, FailState, UNIT_DELAY, UnitDelay};
+
 /// `out` = phase in [0, 1), advanced by `freq / sample_rate` after each frame.
 pub const OSC: ModuleDescriptor = descriptor(
     "test.osc",
@@ -198,6 +212,7 @@ pub const OSC: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Osc, OSC, { phase: f64, rate: f64 }, |s, ctx| { s.rate = ctx.sample_rate; }, |p, inputs, outputs| {
     write(outputs, 0, p.phase);
     p.phase += first(inputs.parameter(0)) / p.rate;
@@ -214,6 +229,7 @@ pub const FRAMES: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Frames, FRAMES, { count: f64 }, |_s, _ctx| {}, |p, _inputs, outputs| {
     write(outputs, 0, p.count);
     p.count += 1.0;
@@ -227,6 +243,7 @@ pub const CONST: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Const, CONST, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     write(outputs, 0, first(inputs.parameter(0)));
 });
@@ -239,6 +256,7 @@ pub const DC: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Dc, DC, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     write(outputs, 0, first(inputs.parameter(0)));
 });
@@ -254,6 +272,7 @@ pub const GAIN: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Gain, GAIN, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     write(
         outputs,
@@ -270,6 +289,7 @@ pub const IMPULSE: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Impulse, IMPULSE, { done: bool }, |_s, _ctx| {}, |p, _inputs, outputs| {
     write(outputs, 0, if p.done { 0.0 } else { 1.0 });
     p.done = true;
@@ -283,6 +303,7 @@ pub const TRIGGER: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(TriggerSource, TRIGGER, { count: u64 }, |_s, _ctx| {}, |p, inputs, outputs| {
     let period = (first(inputs.parameter(0)) as u64).max(1);
     if p.count.is_multiple_of(period) {
@@ -299,6 +320,7 @@ pub const SETTER: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Setter, SETTER, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     push(outputs, 0, EventPayload::Set(first(inputs.parameter(0))));
 });
@@ -311,6 +333,7 @@ pub const PAIR: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Pair, PAIR, {}, |_s, _ctx| {}, |_p, _inputs, outputs| {
     push(outputs, 0, EventPayload::Set(1.0));
     push(outputs, 0, EventPayload::Set(2.0));
@@ -328,6 +351,7 @@ pub const SEQUENCE: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(
     Sequence,
     SEQUENCE,
@@ -353,6 +377,7 @@ pub const COUNTER: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Counter, COUNTER, { count: f64 }, |_s, _ctx| {}, |p, inputs, outputs| {
     p.count += inputs.events(0).len() as f64;
     write(outputs, 0, p.count);
@@ -366,6 +391,7 @@ pub const PROBE_ADD: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(
     ProbeAdd,
     PROBE_ADD,
@@ -384,6 +410,7 @@ pub const PROBE_MUL: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(
     ProbeMul,
     PROBE_MUL,
@@ -402,6 +429,7 @@ pub const PROBE_REPLACE: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(
     ProbeReplace,
     PROBE_REPLACE,
@@ -420,6 +448,7 @@ pub const NOISE: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Noise, NOISE, { rng: Option<RngStream> }, |s, ctx| { s.rng = Some(ctx.rng.clone()); }, |p, _inputs, outputs| {
     let value = p.rng.as_mut().map_or(0.0, RngStream::next_f64);
     write(outputs, 0, value);
@@ -436,6 +465,7 @@ pub const CONTEXT: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Context, CONTEXT, { rate: f64, frames: f64 }, |s, ctx| {
     s.rate = ctx.sample_rate;
     s.frames = ctx.max_frames as f64;
@@ -452,6 +482,7 @@ pub const FAULTY: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Faulty, FAULTY, { count: u64 }, |_s, _ctx| {}, |p, _inputs, outputs| {
     write(outputs, 0, if p.count >= 8 { f64::NAN } else { 0.5 });
     p.count += 1;
@@ -465,6 +496,7 @@ pub const LOUD: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Loud, LOUD, { count: u64 }, |_s, _ctx| {}, |p, _inputs, outputs| {
     write(outputs, 0, if p.count >= 8 { 2e6 } else { 0.5 });
     p.count += 1;
@@ -478,6 +510,7 @@ pub const FLOOD: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Flood, FLOOD, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     for _ in 0..first(inputs.parameter(0)) as usize {
         push(outputs, 0, EventPayload::Trigger);
@@ -500,6 +533,7 @@ pub const ADD: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Add, ADD, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     let sum = (0..4).fold(0.0, |sum, k| sum + first(inputs.signal(k)));
     write(outputs, 0, sum);
@@ -521,6 +555,7 @@ pub const MERGE: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Merge, MERGE, {}, |_s, _ctx| {}, |_p, inputs, outputs| {
     for k in 0..4 {
         for event in inputs.events(k) {
@@ -541,6 +576,7 @@ pub const RECORDER: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     Some(SinkKind::Audio),
 );
+
 direct!(
     Recorder,
     RECORDER,
@@ -557,6 +593,7 @@ pub const GAINED_RECORDER: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     Some(SinkKind::Audio),
 );
+
 direct!(
     GainedRecorder,
     GAINED_RECORDER,
@@ -564,76 +601,6 @@ direct!(
     |_s, _ctx| {},
     |_p, _inputs, _outputs| {}
 );
-
-/// `out[n] = in[n − 1]`, `out[0] = 0` (state-output).
-pub const UNIT_DELAY: ModuleDescriptor = descriptor(
-    "test.unit_delay",
-    &[
-        port("in", In, Signal, Audio),
-        port("out", Out, Signal, Audio),
-    ],
-    &[],
-    Feedthrough::StateOutput,
-    None,
-);
-
-#[derive(Default)]
-pub struct UnitDelay {
-    last: f64,
-}
-
-impl StateOutputPrimitive for UnitDelay {
-    fn describe() -> ModuleDescriptor {
-        UNIT_DELAY
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {
-        self.last = 0.0;
-    }
-    fn reset(&mut self) {
-        self.last = 0.0;
-    }
-    fn emit(&self, outputs: &mut Outputs<'_>) {
-        write(outputs, 0, self.last);
-    }
-    fn absorb(&mut self, inputs: &Inputs<'_>) {
-        self.last = first(inputs.signal(0));
-    }
-}
-
-/// `out[n]` = events absorbed in frames before *n* (state-output).
-pub const EVENT_DELAY: ModuleDescriptor = descriptor(
-    "test.event_delay",
-    &[
-        port("in", In, Events, Trigger),
-        port("out", Out, Signal, Control),
-    ],
-    &[],
-    Feedthrough::StateOutput,
-    None,
-);
-
-#[derive(Default)]
-pub struct EventDelay {
-    count: f64,
-}
-
-impl StateOutputPrimitive for EventDelay {
-    fn describe() -> ModuleDescriptor {
-        EVENT_DELAY
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {
-        self.count = 0.0;
-    }
-    fn reset(&mut self) {
-        self.count = 0.0;
-    }
-    fn emit(&self, outputs: &mut Outputs<'_>) {
-        write(outputs, 0, self.count);
-    }
-    fn absorb(&mut self, inputs: &Inputs<'_>) {
-        self.count += inputs.events(0).len() as f64;
-    }
-}
 
 /// The thread that last ran a `test.fail*` fixture's failing frame (M2.7-3),
 /// so a test can tell a worker's failure from the calling thread's. Tests
@@ -664,6 +631,7 @@ pub const FAIL: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     None,
 );
+
 direct!(Fail, FAIL, { frame: f64 }, |_s, _ctx| {}, |p, inputs, outputs| {
     let failing = p.frame == first(inputs.parameter(1));
     p.frame += 1.0;
@@ -687,6 +655,7 @@ pub const FAIL_SINK: ModuleDescriptor = descriptor(
     Feedthrough::Direct,
     Some(SinkKind::Audio),
 );
+
 direct!(FailSink, FAIL_SINK, { frame: f64 }, |_s, _ctx| {}, |p, inputs, _outputs| {
     let failing = p.frame == first(inputs.parameter(0));
     p.frame += 1.0;
@@ -713,53 +682,6 @@ pub const FAIL_STATE: ModuleDescriptor = descriptor(
     Feedthrough::StateOutput,
     None,
 );
-
-#[derive(Default)]
-pub struct FailState {
-    last: f64,
-    /// Frames absorbed: the frame `emit` is called for.
-    frame: f64,
-    at: f64,
-    nan: bool,
-    absorb: bool,
-}
-
-impl StateOutputPrimitive for FailState {
-    fn describe() -> ModuleDescriptor {
-        FAIL_STATE
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {
-        *self = FailState {
-            at: -1.0,
-            ..FailState::default()
-        };
-    }
-    fn reset(&mut self) {
-        self.last = 0.0;
-    }
-    fn emit(&self, outputs: &mut Outputs<'_>) {
-        if !self.absorb && self.frame == self.at {
-            failing_here();
-            if self.nan {
-                write(outputs, 0, f64::NAN);
-                return;
-            }
-            panic!("test.fail_state: a module panics in emit");
-        }
-        write(outputs, 0, self.last);
-    }
-    fn absorb(&mut self, inputs: &Inputs<'_>) {
-        self.at = first(inputs.parameter(0));
-        self.nan = first(inputs.parameter(1)) > 0.5;
-        self.absorb = first(inputs.parameter(2)) > 0.5;
-        if self.absorb && self.frame == self.at {
-            failing_here();
-            panic!("test.fail_state: a module panics in absorb");
-        }
-        self.last = first(inputs.signal(0));
-        self.frame += 1.0;
-    }
-}
 
 fn direct_type<T: DirectPrimitive + Default + 'static>() -> ModuleType {
     ModuleType {
@@ -816,6 +738,7 @@ pub fn registry() -> Registry {
 
 /// The divisors of M2.8-6's AC1.
 pub const DIVISORS: [u32; 5] = [1, 2, 3, 64, 1600];
+
 /// The vector sizes of M2.8-6's AC1.
 pub const SIZES: [u32; 3] = [1, 4, 256];
 
@@ -1013,407 +936,4 @@ pub fn rates_plan(second: bool) -> ExecutionPlan {
         conn("o64.out", "sum_r.b")
     });
     plan(instances, connections)
-}
-
-/// A signal to a vector of N: element `e` is `in · gain · (e + 1) / N`.
-struct VSpread;
-
-impl DirectPrimitive for VSpread {
-    fn describe() -> ModuleDescriptor {
-        descriptor("test.vspread", &[], &[], Feedthrough::Direct, None)
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {}
-    fn reset(&mut self) {}
-    fn process(&mut self, inputs: &Inputs<'_>, outputs: &mut Outputs<'_>) {
-        let n = outputs.signals().count() as f64;
-        let (x, g) = (inputs.signal(0), inputs.parameter(0));
-        for (e, row) in outputs.signals().enumerate() {
-            let w = (e + 1) as f64 / n;
-            for (out, (x, g)) in row.iter_mut().zip(x.iter().zip(g)) {
-                *out = x * g * w;
-            }
-        }
-    }
-}
-
-/// Each element times `gain`.
-struct VGain;
-
-impl DirectPrimitive for VGain {
-    fn describe() -> ModuleDescriptor {
-        descriptor("test.vgain", &[], &[], Feedthrough::Direct, None)
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {}
-    fn reset(&mut self) {}
-    fn process(&mut self, inputs: &Inputs<'_>, outputs: &mut Outputs<'_>) {
-        let g = inputs.parameter(0);
-        for (e, row) in outputs.signals().enumerate() {
-            for (out, (x, g)) in row.iter_mut().zip(inputs.signal(e).iter().zip(g)) {
-                *out = x * g;
-            }
-        }
-    }
-}
-
-/// The elements summed in order, times `gain`.
-struct VMix;
-
-impl DirectPrimitive for VMix {
-    fn describe() -> ModuleDescriptor {
-        descriptor("test.vmix", &[], &[], Feedthrough::Direct, None)
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {}
-    fn reset(&mut self) {}
-    fn process(&mut self, inputs: &Inputs<'_>, outputs: &mut Outputs<'_>) {
-        let g = inputs.parameter(0);
-        let rows = inputs.signal_rows();
-        for (t, out) in outputs.signal(0).iter_mut().enumerate() {
-            let mut sum = 0.0;
-            for e in 0..rows {
-                sum += inputs.signal(e)[t];
-            }
-            *out = sum * g[t];
-        }
-    }
-}
-
-/// Vectors `a` and `b` summed element by element: element `e` is
-/// `0 + a[e] + b[e]`.
-struct VAdd;
-
-impl DirectPrimitive for VAdd {
-    fn describe() -> ModuleDescriptor {
-        descriptor("test.vadd", &[], &[], Feedthrough::Direct, None)
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {}
-    fn reset(&mut self) {}
-    fn process(&mut self, inputs: &Inputs<'_>, outputs: &mut Outputs<'_>) {
-        let n = outputs.signals().count();
-        for (e, row) in outputs.signals().enumerate() {
-            let (a, b) = (inputs.signal(e), inputs.signal(n + e));
-            for (out, (a, b)) in row.iter_mut().zip(a.iter().zip(b)) {
-                *out = 0.0 + a + b;
-            }
-        }
-    }
-}
-
-/// A unit delay per element (up to 256).
-struct VDelay {
-    state: Vec<f64>,
-}
-
-impl StateOutputPrimitive for VDelay {
-    fn describe() -> ModuleDescriptor {
-        descriptor("test.vdelay", &[], &[], Feedthrough::StateOutput, None)
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {
-        self.state.fill(0.0);
-    }
-    fn reset(&mut self) {
-        self.state.fill(0.0);
-    }
-    fn emit(&self, outputs: &mut Outputs<'_>) {
-        for (row, &value) in outputs.signals().zip(&self.state) {
-            row.fill(value);
-        }
-    }
-    fn absorb(&mut self, inputs: &Inputs<'_>) {
-        for (e, state) in self.state.iter_mut().enumerate().take(inputs.signal_rows()) {
-            if let Some(&x) = inputs.signal(e).last() {
-                *state = x;
-            }
-        }
-    }
-}
-
-pub fn addr(text: &str) -> InstanceAddress {
-    text.parse().unwrap()
-}
-
-pub fn port_addr(text: &str) -> PortAddress {
-    text.parse().unwrap()
-}
-
-pub fn inst(name: &str, module: &str) -> InstanceDef {
-    InstanceDef {
-        name: name.to_owned(),
-        module: module.to_owned(),
-        parameters: Default::default(),
-        scope: None,
-    }
-}
-
-pub fn inst_with(name: &str, module: &str, parameters: &[(&str, f64)]) -> InstanceDef {
-    InstanceDef {
-        parameters: parameters
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), *value))
-            .collect(),
-        ..inst(name, module)
-    }
-}
-
-pub fn conn(from: &str, to: &str) -> ConnectionDef {
-    ConnectionDef {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        scale: None,
-    }
-}
-
-pub fn scaled(from: &str, to: &str, scale: f64) -> ConnectionDef {
-    ConnectionDef {
-        scale: Some(scale),
-        ..conn(from, to)
-    }
-}
-
-/// The plan of a project (a root composite) of fixture instances.
-pub fn plan(instances: Vec<InstanceDef>, connections: Vec<ConnectionDef>) -> ExecutionPlan {
-    let root = CompositeDef {
-        seed: None,
-        name: "project".to_owned(),
-        instances,
-        connections,
-        exports: Exports::default(),
-        sleep: Vec::new(),
-    };
-    build_plan(&root, &[], &latent_registry(), 1).unwrap()
-}
-
-/// An engine for `plan` at `sample_rate` and seed 42.
-pub fn engine(plan: &ExecutionPlan, sample_rate: u32, external: Vec<ExternalEvent>) -> Engine {
-    engine_seeded(plan, sample_rate, 42, external)
-}
-
-pub fn engine_seeded(
-    plan: &ExecutionPlan,
-    sample_rate: u32,
-    seed: u64,
-    external: Vec<ExternalEvent>,
-) -> Engine {
-    let config = EngineConfig::new(sample_rate, seed);
-    Engine::new(plan, &registry(), config, external).unwrap()
-}
-
-/// The configuration of an engine on `threads` threads (ADR 0019 §2); with
-/// more than one, every segment of a plan with two tasks or more runs on the
-/// workers, one task per unit (`Schedule::FORCED`).
-pub fn config_threads(sample_rate: u32, seed: u64, threads: usize) -> EngineConfig {
-    EngineConfig {
-        threads,
-        schedule: if threads > 1 {
-            Schedule::FORCED
-        } else {
-            Schedule::DEFAULT
-        },
-        ..EngineConfig::new(sample_rate, seed)
-    }
-}
-
-/// [`engine`] on `threads` threads ([`config_threads`]).
-pub fn engine_threads(
-    plan: &ExecutionPlan,
-    sample_rate: u32,
-    threads: usize,
-    external: Vec<ExternalEvent>,
-) -> Engine {
-    let config = config_threads(sample_rate, 42, threads);
-    Engine::new(plan, &registry(), config, external).unwrap()
-}
-
-pub fn ext(frame: u64, sequence: u64, target: &str, payload: EventPayload) -> ExternalEvent {
-    ExternalEvent {
-        frame: Frame(frame),
-        sequence,
-        target: port_addr(target),
-        payload,
-    }
-}
-
-pub fn ramp(to: f64, frames: u64) -> EventPayload {
-    EventPayload::Ramp {
-        to,
-        frames,
-        curve: Curve::Linear,
-    }
-}
-
-/// Runs `frames` frames and returns `read` after each.
-pub fn trace(engine: &mut Engine, frames: usize, read: impl Fn(&Engine) -> f64) -> Vec<f64> {
-    (0..frames)
-        .map(|_| {
-            engine.run_frame();
-            read(engine)
-        })
-        .collect()
-}
-
-/// The output of signal port `port` after each of `frames` frames.
-pub fn output_trace(engine: &mut Engine, frames: usize, port: &str) -> Vec<f64> {
-    let port = port_addr(port);
-    trace(engine, frames, |e| e.signal_output(&port).unwrap())
-}
-
-/// The base of parameter `port` after each of `frames` frames.
-pub fn base_trace(engine: &mut Engine, frames: usize, port: &str) -> Vec<f64> {
-    let port = port_addr(port);
-    trace(engine, frames, |e| e.parameter(&port).unwrap().base)
-}
-
-/// A topological order of `plan`'s per-frame dependency graph with ties broken
-/// by a seeded random choice instead of by address (ADR 0016 §1).
-pub fn random_order(plan: &ExecutionPlan, seed: u64) -> Vec<InstanceAddress> {
-    let state_output = |a: &InstanceAddress| {
-        plan.instances
-            .iter()
-            .any(|i| &i.address == a && i.descriptor.feedthrough == Feedthrough::StateOutput)
-    };
-    let mut edges = Vec::new();
-    for (target, sources) in &plan.sources {
-        for source in sources {
-            let from = source.from.instance();
-            if !state_output(&from) {
-                edges.push((from, target.instance()));
-            }
-        }
-    }
-    let mut remaining: Vec<InstanceAddress> =
-        plan.instances.iter().map(|i| i.address.clone()).collect();
-    let mut rng = SplitMix64::new(seed);
-    let mut order = Vec::new();
-    while !remaining.is_empty() {
-        let ready: Vec<usize> = (0..remaining.len())
-            .filter(|&k| {
-                !edges
-                    .iter()
-                    .any(|(from, to)| to == &remaining[k] && remaining.contains(from))
-            })
-            .collect();
-        let pick = ready[(rng.next_u64() % ready.len() as u64) as usize];
-        order.push(remaining.remove(pick));
-    }
-    order
-}
-
-/// M2.7-4: `test.mixed_latent`, a latent module without a GPU: 1 block of
-/// 4 frames, `same_machine`; `out` in block m is Σ `in` over block m − 1.
-/// The due result of an even block is in at the first `due`, an odd
-/// block's only at the third, so real time delivers the even blocks and
-/// misses the odd ones. `polls` is the `due` calls of the current block,
-/// `settles` the `settle` calls since `prepare`. Its delivered result is one
-/// word, which an exact replay may inject.
-pub const MIXED_LATENT: ModuleDescriptor = ModuleDescriptor {
-    latency: Some(signal_core::BlockLatency {
-        latency_blocks: 1,
-        block_frames: MIXED_BLOCK as u32,
-    }),
-    reproducibility: signal_core::Reproducibility::SameMachine,
-    category: None,
-    ..descriptor(
-        "test.mixed_latent",
-        &[
-            port("in", In, Signal, Audio),
-            port("out", Out, Signal, Audio),
-            port("polls", Out, Signal, Control),
-            port("settles", Out, Signal, Control),
-        ],
-        &[],
-        Feedthrough::StateOutput,
-        None,
-    )
-};
-
-/// `test.mixed_latent`'s block, in frames.
-pub const MIXED_BLOCK: usize = 4;
-
-#[derive(Default)]
-pub struct MixedLatent {
-    frame: usize,
-    block: u64,
-    sum: f64,
-    pending: f64,
-    shown: [f32; 1],
-    polls: u32,
-    settles: u32,
-    resolved: bool,
-}
-
-impl StateOutputPrimitive for MixedLatent {
-    fn describe() -> ModuleDescriptor {
-        MIXED_LATENT
-    }
-    fn prepare(&mut self, _ctx: &PrepareContext) {
-        *self = MixedLatent::default();
-    }
-    fn reset(&mut self) {
-        *self = MixedLatent::default();
-    }
-    fn due(&mut self) -> signal_core::Due {
-        use signal_core::Due;
-        if self.frame != 0 || self.resolved {
-            return Due::Ready;
-        }
-        if self.block == 0 {
-            self.resolved = true;
-            return Due::Ready;
-        }
-        self.polls += 1;
-        let needed = if self.block.is_multiple_of(2) { 1 } else { 3 };
-        if self.polls < needed {
-            return Due::Pending;
-        }
-        self.shown = [self.pending as f32];
-        self.resolved = true;
-        Due::Ready
-    }
-    fn miss(&mut self) {
-        self.shown = [0.0];
-        self.resolved = true;
-    }
-    fn result_words(&self) -> usize {
-        1
-    }
-    fn delivered_result(&self) -> &[f32] {
-        &self.shown
-    }
-    fn inject_result(&mut self, words: &[f32]) -> bool {
-        let [word] = words else {
-            return false;
-        };
-        self.shown = [*word];
-        self.resolved = true;
-        true
-    }
-    fn settle(&mut self) -> signal_core::Due {
-        self.settles += 1;
-        signal_core::Due::Ready
-    }
-    fn emit(&self, outputs: &mut Outputs<'_>) {
-        outputs.signal(0).fill(f64::from(self.shown[0]));
-        outputs.signal(1).fill(f64::from(self.polls));
-        outputs.signal(2).fill(f64::from(self.settles));
-    }
-    fn absorb(&mut self, inputs: &Inputs<'_>) {
-        self.sum += inputs.signal(0).first().copied().unwrap_or(0.0);
-        self.frame += 1;
-        if self.frame == MIXED_BLOCK {
-            self.pending = self.sum;
-            self.sum = 0.0;
-            self.frame = 0;
-            self.block += 1;
-            self.resolved = false;
-            self.polls = 0;
-        }
-    }
-}
-
-/// [`registry`] plus `test.mixed_latent`.
-pub fn latent_registry() -> Registry {
-    let mut registry = registry();
-    registry
-        .register(state_output_type::<MixedLatent>())
-        .unwrap();
-    registry
 }

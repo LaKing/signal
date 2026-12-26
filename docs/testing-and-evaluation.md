@@ -91,18 +91,18 @@ Every model step is on a line of the code (`each_model_step_is_in_the_code` read
 
 | Step | Code |
 |---|---|
-| callback-start wake | `pool.rs:454` |
-| wake: fence, swap flag, unpark | `park.rs:46`, `:52`, `:53` (`pool.rs:275` `park`, `:278` waiter) |
+| callback-start wake | `pool.rs:457` |
+| wake: fence, swap flag, unpark | `park.rs:46`, `:52`, `:53` (`pool.rs:278` `park`, `:281` waiter) |
 | store job | `shared.rs:1423` |
 | open | `gate.rs:101` |
-| wake one | `pool.rs:546` |
+| wake one | `pool.rs:549` |
 | close | `gate.rs:139` |
-| shutdown: store, unpark | `pool.rs:554`, `:556` |
+| shutdown: store, unpark | `pool.rs:557`, `:559` |
 | shutdown check | `park.rs:102` |
-| join (CAS, job read), wake two | `park.rs:106` (`gate.rs:85`, `shared.rs:1376`), `pool.rs:739` |
+| join (CAS, job read), wake two | `park.rs:106` (`gate.rs:85`, `shared.rs:1376`), `pool.rs:742` |
 | store flag, fence | `park.rs:119`, `:122` |
 | re-read gate, shutdown | `park.rs:123` (`gate.rs:60`) |
-| park | `park.rs:125` (`pool.rs:291` `park`, `:292` waiter) |
+| park | `park.rs:125` (`pool.rs:294` `park`, `:295` waiter) |
 | clear flag | `park.rs:127` |
 
 **The worker budget** (M2.10-5, `realtime-rules.md` "The worker budget"). The waker takes only the flags of the first `eligible` workers (`Parking::wake`'s limit), and a worker joins through `Gate::join_if` (`shared.rs`): it reads the gate's word, then asks whether it is eligible, then joins (`join_loaded`) or marks the job seen and parks. The opener stores `eligible` before the open. The budget only removes workers from both sides of the handshake at once: the waker never reads or takes the flag of a worker at or beyond the limit, and that worker never joins, so it is sent no wake there is to lose. Its flag stays set while it is parked, so the first wake that counts it eligible again (a plan with a larger budget) takes it through the same handshake as above. Correctness never depends on an ineligible worker: the calling thread runs every task no worker takes, and the close waits only for workers that joined.
