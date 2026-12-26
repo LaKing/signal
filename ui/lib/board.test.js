@@ -437,3 +437,18 @@ test('each card’s schematic stays in its card (the owner’s verdict on 7a6259
   }
   assert.equal(left, 0, 'no wire inside one card leaves its section');
 });
+
+test('a level with nothing on it is drawn: an empty slot took the whole schematic with it (the audits of 2026-12-15)', () => {
+  const empty = { instances: [], connections: [] };
+  for (const board of [{}, { die: true }]) {
+    const drawn = layout(empty, {}, { board });
+    assert.deepEqual([drawn.nodes.filter((n) => n.kind === 'instance'), drawn.wires], [[], []]);
+    for (const v of Object.values(drawn.bounds)) assert.ok(Number.isFinite(v), JSON.stringify(drawn.bounds));
+  }
+});
+
+test('a position no drawing reaches is let go, not routed over', () => {
+  const one = { instances: [{ name: 'a', module: 'std.gain', inputs: [], outputs: [] }], connections: [] };
+  const drawn = layout(one, { a: { x: 1e18, y: 0 } }, { board: {} });
+  assert.ok(Math.abs(drawn.nodes.find((n) => n.name === 'a').x) < 1000);
+});

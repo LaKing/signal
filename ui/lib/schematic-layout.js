@@ -642,10 +642,13 @@ function settle(want, lo, hi, gap) {
   return out.map((v) => Math.round(v));
 }
 
-/** A node's stored position (`ui/schematic.toml`), or null. */
+/** How far out a stored position counts: beyond it the wires' grid would take more memory than a page has. */
+const STORED_FAR = 50_000;
+
+/** A node's stored position (`ui/schematic.toml`), or null (none, or no place on a drawing: the chip is laid out). */
 function storedAt(node, positions) {
   const stored = node.kind === 'instance' ? positions?.[node.name] : undefined;
-  return stored && Number.isFinite(stored.x) && Number.isFinite(stored.y) ? stored : null;
+  return stored && Math.abs(stored.x) <= STORED_FAR && Math.abs(stored.y) <= STORED_FAR ? stored : null;
 }
 
 /** A pin's row on its side of `node` as a fraction in [0, 1): what crossing minimisation orders by. */
@@ -857,6 +860,8 @@ function flowBoard({ nodes, byId, edges, back, die, controlRects, board, positio
   for (const n of nodes) if (n.topOrder?.size) above.set(n.id, n.topOrder.size * TRACK);
   const pull = new Map([...above].map(([id, room]) => [id, room / TRACK]));
   const lay = sugiyama(nodes, sEdges, layer, { above, pull });
+  // A level with nothing on it (an empty slot's die) is one empty column.
+  if (!lay.rows.length) lay.rows.push([]);
   const count = lay.rows.length;
   // Stored chips stay exactly where they are; the others at their columns' places.
   for (const node of nodes) {
