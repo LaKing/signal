@@ -11,11 +11,18 @@
 //!
 //! Its calls, the only ones it makes outside safe Rust: `MIDIClientCreate`,
 //! `MIDIInputPortCreate`, `MIDIGetNumberOfSources`, `MIDIGetSource`,
-//! `MIDIObjectGetStringProperty`, `MIDIPortConnectSource`,
-//! `MIDIPortDispose`, `MIDIClientDispose`, `MIDISourceCreate`,
+//! `MIDIObjectGetStringProperty`, `MIDIObjectGetIntegerProperty`,
+//! `MIDIPortConnectSource`, `MIDIPortDisconnectSource`, `MIDIPortDispose`, `MIDIClientDispose`, `MIDISourceCreate`,
 //! `MIDIEndpointDispose`, `MIDIReceived` (CoreMIDI) and
-//! `CFStringCreateWithCString`, `CFStringGetCString`, `CFRelease`
-//! (CoreFoundation), declared here against the macOS SDK's headers.
+//! `CFStringCreateWithCString`, `CFStringGetCString`, `CFRelease` and
+//! `CFRunLoopRunInMode` (CoreFoundation), declared here against the macOS SDK's headers.
+//!
+//! **Hot-plug.** CoreMIDI tells a process of devices coming and going, and
+//! brings its list of sources up to date, through the run loop of the
+//! thread that made the process's first client ([`system`]): one thread,
+//! `signal-midi-system`, makes it and runs its loop for the process's life.
+//! Each feed's thread then compares the list with what it connected
+//! ([`MidiInput::follow`]).
 //!
 //! The audit:
 //! - **Every CoreMIDI object** is a `u32` reference CoreMIDI owns; this
@@ -35,13 +42,18 @@
 //!   CoreMIDI returns from `MIDIObjectGetStringProperty` is owned by the
 //!   caller (the "Get" of a CF property that copies, per the header's
 //!   doc) and released after it is read into a Rust `String`.
+//! - **The system client** is made and never disposed; its run loop runs on
+//!   the thread that made it, in the default mode, with no callback of ours.
+//! - **A source's reference** may be of one gone since it was listed:
+//!   CoreMIDI refuses such a reference with a status, it never follows it.
 
 #![allow(unsafe_code)]
 
 use std::ffi::{CString, c_char, c_void};
 use std::ptr::null_mut;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -80,12 +92,19 @@ unsafe extern "C" {
         out: *mut CfStringRef,
     ) -> OsStatus;
     fn MIDIPortConnectSource(port: MidiRef, source: MidiRef, refcon: *mut c_void) -> OsStatus;
+    fn MIDIPortDisconnectSource(port: MidiRef, source: MidiRef) -> OsStatus;
+    fn MIDIObjectGetIntegerProperty(
+        object: MidiRef,
+        property: CfStringRef,
+        out: *mut i32,
+    ) -> OsStatus;
     fn MIDIPortDispose(port: MidiRef) -> OsStatus;
     fn MIDIClientDispose(client: MidiRef) -> OsStatus;
     fn MIDISourceCreate(client: MidiRef, name: CfStringRef, out: *mut MidiRef) -> OsStatus;
     fn MIDIEndpointDispose(endpoint: MidiRef) -> OsStatus;
     fn MIDIReceived(source: MidiRef, packets: *const u8) -> OsStatus;
     static kMIDIPropertyName: CfStringRef;
+    static kMIDIPropertyOffline: CfStringRef;
 }
 
 // SAFETY: declared as the SDK's CoreFoundation headers declare them.
@@ -103,6 +122,49 @@ unsafe extern "C" {
         encoding: u32,
     ) -> u8;
     fn CFRelease(object: *const c_void);
+    fn CFRunLoopRunInMode(mode: CfStringRef, seconds: f64, return_after_source: u8) -> i32;
+    static kCFRunLoopDefaultMode: CfStringRef;
+}
+
+/// Starts, once for the process, the thread whose run loop brings CoreMIDI's
+/// list of sources up to date; returns when its client is made, before any
+/// other (whether it was).
+fn system() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let (made, ready) = std::sync::mpsc::channel();
+        let run = move || {
+            if let Some(name) = CfString::new("Signal devices") {
+                let mut client: MidiRef = 0;
+                // SAFETY: as in `open`: a live string, no notify proc, the
+                // reference into a live local; never disposed.
+                unsafe { MIDIClientCreate(name.0, std::ptr::null(), null_mut(), &mut client) };
+            }
+            let _ = made.send(());
+            loop {
+                let began = Instant::now();
+                // SAFETY: this thread's own run loop, in CoreFoundation's
+                // constant default mode.
+                unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0) };
+                // Without a source of events it returns at once.
+                if began.elapsed() < Duration::from_millis(500) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("signal-midi-system".to_owned());
+        if thread.spawn(run).is_ok() {
+            let _ = ready.recv_timeout(Duration::from_secs(5));
+        }
+    });
+}
+
+/// Whether a listed source's device is unplugged (CoreMIDI may keep it).
+fn offline(source: MidiRef) -> bool {
+    let mut value: i32 = 0;
+    // SAFETY: `value` is a live local; the property key is CoreMIDI's own.
+    let status = unsafe { MIDIObjectGetIntegerProperty(source, kMIDIPropertyOffline, &mut value) };
+    status == 0 && value != 0
 }
 
 /// A CoreFoundation string made from `text`, released when dropped.
@@ -198,6 +260,18 @@ fn walk(count: u32, length_at: impl Fn(usize) -> u16, mut packet: impl FnMut(usi
     }
 }
 
+/// The sources that came and went since the last look, by name.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Followed {
+    /// Connected now.
+    pub came: Vec<String>,
+    /// Gone.
+    pub went: Vec<String>,
+}
+
+/// How often a feed looks at the system's sources.
+const FOLLOW: Duration = Duration::from_millis(500);
+
 /// A connected MIDI input: its bytes arrive in [`MidiInput::take_bytes`]'s
 /// ring until it is dropped.
 pub struct MidiInput {
@@ -206,6 +280,10 @@ pub struct MidiInput {
     virtual_source: Option<MidiRef>,
     feed: *mut Feed,
     rx: Option<Consumer<u8>>,
+    /// What the names of the sources it connects contain (`*`: any).
+    filter: String,
+    /// The references of `sources`' own, in their order.
+    connected: Vec<MidiRef>,
     /// The sources it connected, by name.
     pub sources: Vec<String>,
     /// Bytes the full ring dropped.
@@ -221,6 +299,7 @@ impl MidiInput {
     /// whose name contains `filter` (all of them for `*`); the reason when
     /// CoreMIDI refuses.
     pub fn open(filter: &str) -> Result<MidiInput, String> {
+        system();
         let name = CfString::new("Signal").ok_or("no client name")?;
         let mut client: MidiRef = 0;
         // SAFETY: `name` is a live CF string; no notify proc (null); the
@@ -247,6 +326,8 @@ impl MidiInput {
             virtual_source: None,
             feed,
             rx: Some(rx),
+            filter: filter.to_owned(),
+            connected: Vec::new(),
             sources: Vec::new(),
             dropped,
         };
@@ -255,29 +336,51 @@ impl MidiInput {
                 "CoreMIDI refused an input port (OSStatus {status})"
             ));
         }
-        input.connect(filter);
+        input.follow();
         Ok(input)
     }
 
-    /// Connects the sources whose names contain `filter` (`*`: all).
-    fn connect(&mut self, filter: &str) {
+    /// Looks at the system's sources again: connects those that match and
+    /// are new, and lets go of those that are gone; what changed.
+    pub fn follow(&mut self) -> Followed {
+        let mut followed = Followed::default();
         // SAFETY: a plain query.
         let count = unsafe { MIDIGetNumberOfSources() };
+        let mut there = Vec::new();
         for index in 0..count {
             // SAFETY: `index` is below the count just read.
             let source = unsafe { MIDIGetSource(index) };
-            if source == 0 {
+            if source == 0 || offline(source) {
+                continue;
+            }
+            there.push(source);
+            if self.connected.contains(&source) || self.virtual_source == Some(source) {
                 continue;
             }
             let name = name_of(source).unwrap_or_default();
-            if filter != "*" && !name.contains(filter) {
+            if self.filter != "*" && !name.contains(&self.filter) {
                 continue;
             }
             // SAFETY: `port` and `source` are live references.
             if unsafe { MIDIPortConnectSource(self.port, source, null_mut()) } == 0 {
-                self.sources.push(name);
+                self.connected.push(source);
+                self.sources.push(name.clone());
+                followed.came.push(name);
             }
         }
+        for at in (0..self.connected.len()).rev() {
+            let Some(&source) = self.connected.get(at) else {
+                continue;
+            };
+            if there.contains(&source) {
+                continue;
+            }
+            // SAFETY: a live port; a source gone is refused, not followed.
+            unsafe { MIDIPortDisconnectSource(self.port, source) };
+            self.connected.remove(at);
+            followed.went.push(self.sources.remove(at));
+        }
+        followed
     }
 
     /// The ring's reading end (once).
@@ -352,11 +455,18 @@ impl Drop for MidiInput {
 pub struct MidiFeed {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<MidiInput>>,
+    /// What to say of sources that came and went.
+    notices: std::sync::mpsc::Receiver<String>,
     /// The sources it connected, by name.
     pub sources: Vec<String>,
 }
 
 impl MidiFeed {
+    /// What came and went since the last call, to say.
+    pub fn notices(&self) -> Vec<String> {
+        self.notices.try_iter().collect()
+    }
+
     /// Connects the MIDI sources whose names contain `filter` (`*`: all) for
     /// a slot capturing `names`: the feed and the slot's source.
     pub fn start(
@@ -368,15 +478,31 @@ impl MidiFeed {
         let (mut writer, source) = signal_output::midi::midi_channel(names);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sources = input.sources.clone();
+        let (say, notices) = std::sync::mpsc::channel();
         let thread = {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("signal-midi".to_owned())
                 .spawn(move || {
+                    let mut looked = Instant::now();
                     while !stop.load(Ordering::Relaxed) {
-                        let now = std::time::Instant::now();
+                        let now = Instant::now();
                         writer.bytes(std::iter::from_fn(|| bytes.pop().ok()), now);
-                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        if looked.elapsed() >= FOLLOW {
+                            looked = now;
+                            let followed = input.follow();
+                            // Nothing else will release its keys.
+                            if !followed.went.is_empty() {
+                                writer.release_all();
+                            }
+                            for name in &followed.went {
+                                let _ = say.send(format!("MIDI: {name} was unplugged"));
+                            }
+                            for name in &followed.came {
+                                let _ = say.send(format!("MIDI from {name}"));
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                     input
                 })
@@ -386,6 +512,7 @@ impl MidiFeed {
             MidiFeed {
                 stop,
                 thread: Some(thread),
+                notices,
                 sources,
             },
             source,
@@ -406,7 +533,6 @@ impl Drop for MidiFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     /// A packet longer than 256 bytes is read whole, and the packet after
     /// it is found from its declared length.

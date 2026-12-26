@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::inputs::InputSource;
+use crate::inputs::{INPUT_BOUND, InputSource};
 
 /// One OSC message's address and its first numeric argument.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +98,8 @@ fn read_message(packet: &[u8]) -> Option<OscValue> {
             _ => None,
         };
         if let Some(value) = value.filter(|v| v.is_finite()) {
+            // The engine reads f32 words; a double beyond them is not one.
+            let value = value.clamp(f64::from(-INPUT_BOUND), f64::from(INPUT_BOUND));
             return Some(OscValue {
                 address: address.to_owned(),
                 value,
@@ -413,5 +415,28 @@ mod tests {
         assert_eq!(out, [0.25]);
         sources[1].read(&mut out, 0);
         assert_eq!(out, [0.5]);
+    }
+
+    /// The audits of 2026-12-15 (P12): one value out of all range muted the
+    /// source for the run.
+    #[test]
+    fn a_value_out_of_range_is_bounded() {
+        let mut huge = Vec::new();
+        for (text, pad) in [(&b"/surface/dim"[..], 4), (&b",d"[..], 2)] {
+            huge.extend_from_slice(text);
+            huge.extend(std::iter::repeat_n(0u8, pad));
+        }
+        huge.extend_from_slice(&(-1e300f64).to_be_bytes());
+        assert_eq!(parse_osc(&huge)[0].value, f64::from(-INPUT_BOUND));
+        let loud = osc_message("/surface/dim", 2e6);
+        assert_eq!(parse_osc(&loud)[0].value, f64::from(INPUT_BOUND));
+        for (x, y) in [
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (-1e9, -INPUT_BOUND),
+            (0.25, 0.25),
+        ] {
+            assert_eq!(crate::inputs::input_word(x), y);
+        }
     }
 }

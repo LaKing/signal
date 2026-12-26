@@ -3060,6 +3060,7 @@ dependencies = [
  "clap",
  "hound",
  "insta",
+ "rustix",
  "serde_json",
  "signal-audio",
  "signal-core",

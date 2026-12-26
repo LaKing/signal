@@ -5,9 +5,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,8 +19,8 @@ use signal_audio::{
 };
 use signal_core::{Frame, Registry};
 use signal_engine::{
-    BoundaryLine, Computation, ControlSink, HangLine, RealtimeConfig, Report, RtOptions, RtPolicy,
-    RunnerStatus, SentCommand, Spread, WakeStats,
+    BoundaryLine, Computation, ControlSink, FaultReason, HangLine, LogLine, RealtimeConfig, Report,
+    RtOptions, RtPolicy, RunnerStatus, SentCommand, Spread, WakeStats,
 };
 use signal_output::{
     Controller, Driver, NullDriver, Placement, RoleBinding, Runner, SoundSystem, realtime_routed,
@@ -34,6 +32,7 @@ use signal_project::{LoadError, Project, provenance};
 
 use crate::gpu::{Gpu, uses_gpu};
 use crate::render::located;
+use crate::stop::Stopper;
 use crate::{Failure, print_stdout};
 
 /// Which driver plays.
@@ -308,6 +307,28 @@ impl ControlSink for Recording<'_> {
     fn report(&mut self, report: &Report, command: &SentCommand) {
         self.0.report(report, command);
     }
+    /// A fault mutes its instance for the rest of the run (`docs/semantics.md`
+    /// §7): said, as Signal.app does, not left to the ear. A late result
+    /// silences one block only, and is counted at the end.
+    fn log(&mut self, line: LogLine<'_>) {
+        if let LogLine::Fault {
+            frame,
+            address,
+            port,
+            reason,
+            ..
+        } = line
+            && reason != FaultReason::LateResult
+        {
+            let at = port.map_or_else(|| address.to_string(), ToString::to_string);
+            let why = serde_json::to_value(reason).unwrap_or_default();
+            eprintln!(
+                "signal: fault: {at} is muted from frame {} on ({})",
+                frame.0,
+                why.as_str().unwrap_or("unknown")
+            );
+        }
+    }
     fn status(&mut self, status: &RunnerStatus) {
         self.0.status(status);
     }
@@ -365,6 +386,9 @@ impl Control<'_> {
             if let Some(failure) = sender.take_failure() {
                 eprintln!("signal: {failure}");
             }
+        }
+        for notice in self.osc.2.iter().flat_map(|feed| feed.notices()) {
+            eprintln!("signal: {notice}");
         }
         let Some((watcher, last)) = self.watch.as_mut() else {
             return;
@@ -886,22 +910,11 @@ pub(crate) fn run(
         osc: (osc_listeners, osc_records, midi_feeds),
     };
 
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        let until_eof = args.seconds.is_none();
-        // Enter stops the run; so does a closed stdin when nothing else would.
-        thread::spawn(move || {
-            let mut line = String::new();
-            match std::io::stdin().lock().read_line(&mut line) {
-                Ok(0) | Err(_) if !until_eof => {}
-                _ => stop.store(true, Ordering::Relaxed),
-            }
-        });
-    }
+    let stopper = Stopper::listen(args.seconds.is_some());
+    let stop = stopper.stopped();
 
     let ended = if null {
-        play_null(args, &mut control, runner, width, routes, limit, &stop)?
+        play_null(args, &mut control, runner, width, routes, limit, stop)?
     } else {
         play_device(
             args,
@@ -910,7 +923,7 @@ pub(crate) fn run(
             width,
             (routes, secondaries, captures),
             limit,
-            &stop,
+            stop,
         )?
     };
 

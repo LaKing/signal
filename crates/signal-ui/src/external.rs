@@ -147,12 +147,16 @@ impl External {
         external
     }
 
-    /// Sends the data frames waiting (control thread, while playing); a
-    /// send failure to say ([`ArtNetSender::take_failure`]).
-    pub fn poll(&mut self) -> Option<String> {
-        let (rx, sender) = self.artnet.as_mut()?;
-        sender.drain(rx);
-        sender.take_failure()
+    /// Sends the data frames waiting (control thread, while playing); what
+    /// to say: a send failure ([`ArtNetSender::take_failure`]), a MIDI device
+    /// that came or went.
+    pub fn poll(&mut self) -> Vec<String> {
+        let mut said: Vec<String> = self.midi.iter().flat_map(MidiFeed::notices).collect();
+        if let Some((rx, sender)) = self.artnet.as_mut() {
+            sender.drain(rx);
+            said.extend(sender.take_failure());
+        }
+        said
     }
 
     /// The control inputs' records, once (a recording run's session).

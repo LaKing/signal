@@ -19,7 +19,12 @@
 //! Start and its first tick read in one block would look like a jump back
 //! to that tick, a seek to a follower (ADR 0033 §3), and the downbeat would
 //! not play.
+//!
+//! The gate's turns are kept apart the same way: a note pressed and released
+//! (or released and pressed again) between two reads is a gate in one block
+//! and none in the next, never lost.
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -129,6 +134,14 @@ impl MidiState {
         }
     }
 
+    /// Lets every note held go: the device that would release them is gone.
+    fn release_all(&mut self) {
+        self.held.clear();
+        self.status = 0;
+        self.have = 0;
+        self.note_values();
+    }
+
     fn note_values(&mut self) {
         match self.held.last().copied() {
             Some((_, key, velocity)) => {
@@ -198,7 +211,8 @@ impl MidiState {
                 if self.ticks.is_multiple_of(24) {
                     if let Some(start) = self.beat_started {
                         let seconds = now.duration_since(start).as_secs_f64();
-                        if seconds > 0.0 {
+                        // Ticks a late thread took together are no tempo.
+                        if (BEAT_SECONDS.0..=BEAT_SECONDS.1).contains(&seconds) {
                             self.set(Value::Tempo, (60.0 / seconds) as f32);
                         }
                     }
@@ -230,8 +244,19 @@ impl MidiState {
     }
 }
 
+/// The beats a clock's tempo is read from, in seconds: 1000 to 6 bpm.
+const BEAT_SECONDS: (f64, f64) = (0.06, 10.0);
+
 /// In a source's ring, the end of what one read applies.
 const BARRIER: u16 = u16::MAX;
+/// The same between two turns of the gate: nothing to end when the read has
+/// applied nothing (the turn before was read already), so a note is never
+/// a block late.
+const TURN: u16 = u16::MAX - 1;
+
+/// The most blocks waiting for the ring ([`MidiWriter::cut`]): past it the
+/// oldest goes, so a source nobody reads takes no memory without end.
+const BLOCKS: usize = 64;
 
 /// A `midi` slot's control-thread end and its audio-thread end, for a slot
 /// capturing `names`.
@@ -243,11 +268,15 @@ pub fn midi_channel(names: &[String]) -> (MidiWriter, MidiSource) {
         values: vec![0.0; names.len()],
     };
     let last = state.values.clone();
+    let gate = state.names.iter().position(|n| *n == Value::Gate);
     (
         MidiWriter {
             state,
+            before: last.clone(),
             last,
-            start: None,
+            blocks: VecDeque::new(),
+            gate,
+            turned: false,
             tx,
         },
         source,
@@ -261,11 +290,17 @@ pub struct MidiWriter {
     state: MidiState,
     /// The values the source was handed.
     last: Vec<f32>,
-    /// The values at a Start the ring has not taken whole, with the
-    /// barrier after them: the restart stays a block of its own however
-    /// late the ring takes it (the review of 4d37bf8), and what came after
-    /// the Start waits behind it.
-    start: Option<Vec<f32>>,
+    /// Values the ring has not taken whole, each with a barrier after them:
+    /// a restart, or a gate before it turned again, stays a block of its
+    /// own however late the ring takes it (the review of 4d37bf8), and what
+    /// came after waits behind it.
+    blocks: VecDeque<(Vec<f32>, u16)>,
+    /// Where the gate is among the values, if it is captured.
+    gate: Option<usize>,
+    /// The gate turned since the last barrier.
+    turned: bool,
+    /// The values before the byte being read.
+    before: Vec<f32>,
     tx: Producer<(u16, f32)>,
 }
 
@@ -274,27 +309,57 @@ impl MidiWriter {
     /// hands the values at it, then a barrier.
     pub fn bytes(&mut self, bytes: impl IntoIterator<Item = u8>, now: Instant) {
         for byte in bytes {
+            self.before.copy_from_slice(&self.state.values);
             self.state.byte(byte, now);
+            self.gate_turned();
             if byte == 0xFA {
-                self.flush();
-                // A later Start while one waits replaces it: the restart
-                // the source sees is the last.
-                self.start = Some(self.state.values.clone());
-                self.flush();
+                self.cut(self.state.values.clone(), BARRIER);
             }
         }
         self.flush();
     }
 
-    /// Hands a waiting Start's values and its barrier, then each value
+    /// Lets every note held go (a device was unplugged with a key down).
+    pub fn release_all(&mut self) {
+        self.before.copy_from_slice(&self.state.values);
+        self.state.release_all();
+        self.gate_turned();
+        self.flush();
+    }
+
+    /// The gate's second turn since the last barrier puts one before it:
+    /// whatever the source has read of the first, it reads that turn.
+    fn gate_turned(&mut self) {
+        let at = |values: &[f32]| self.gate.and_then(|g| values.get(g)).copied();
+        if at(&self.before) == at(&self.state.values) {
+            return;
+        }
+        if self.turned {
+            self.cut(self.before.clone(), TURN);
+        }
+        self.turned = true;
+    }
+
+    /// Ends a block with `values` and `barrier`: what follows waits for the read after.
+    fn cut(&mut self, values: Vec<f32>, barrier: u16) {
+        if self.blocks.len() == BLOCKS {
+            self.blocks.pop_front();
+        }
+        self.blocks.push_back((values, barrier));
+        self.turned = false;
+        self.flush();
+    }
+
+    /// Hands the waiting blocks, each with its barrier, then each value
     /// that changed; a value counts as handed only once the ring took it,
     /// so a full ring delays a change (a release too) but never loses it.
     fn flush(&mut self) {
-        if let Some(start) = &self.start {
-            if !hand(&mut self.tx, start, &mut self.last) || self.tx.push((BARRIER, 0.0)).is_err() {
+        while let Some((block, barrier)) = self.blocks.front() {
+            if !hand(&mut self.tx, block, &mut self.last) || self.tx.push((*barrier, 0.0)).is_err()
+            {
                 return;
             }
-            self.start = None;
+            self.blocks.pop_front();
         }
         hand(&mut self.tx, &self.state.values, &mut self.last);
     }
@@ -323,10 +388,15 @@ pub struct MidiSource {
 
 impl InputSource for MidiSource {
     fn read(&mut self, out: &mut [f32], _offset: usize) -> usize {
+        let mut applied = false;
         while let Ok((index, value)) = self.rx.pop() {
-            if index == BARRIER {
+            if index == BARRIER || (index == TURN && applied) {
                 break;
             }
+            if index == TURN {
+                continue;
+            }
+            applied = true;
             if let Some(slot) = self.values.get_mut(usize::from(index)) {
                 *slot = value;
             }
@@ -485,5 +555,42 @@ mod tests {
         assert_eq!(out[1], 0.0, "the restart, a block of its own");
         source.read(&mut out, 0);
         assert_eq!(out[1], 1.0 / 24.0, "then the first tick");
+    }
+
+    /// The gate as each read of a block hears it.
+    fn gates(source: &mut MidiSource, reads: usize) -> Vec<f32> {
+        (0..reads)
+            .map(|_| {
+                let mut out = [0.0; 1];
+                source.read(&mut out, 0);
+                out[0]
+            })
+            .collect()
+    }
+
+    /// The audits of 2026-12-15 (P17): a note pressed and released between
+    /// two blocks was lost; in one poll or in two, it is a gate now, and a
+    /// note alone is heard at the next block, never one later.
+    #[test]
+    fn a_note_shorter_than_a_block_is_a_gate() {
+        let now = Instant::now();
+        let (on, off) = ([0x90, 60, 100], [0x80, 60, 0]);
+        let (mut writer, mut source) = midi_channel(&names(&["note_gate"]));
+        writer.bytes(on.into_iter().chain(off), now);
+        assert_eq!(gates(&mut source, 3), [1.0, 0.0, 0.0]);
+        writer.bytes(on, now);
+        writer.bytes(off, now);
+        writer.bytes(on, now);
+        assert_eq!(gates(&mut source, 4), [1.0, 0.0, 1.0, 1.0]);
+        // Read in between: each turn at once.
+        writer.bytes(off, now);
+        assert_eq!(gates(&mut source, 1), [0.0]);
+        writer.bytes(on, now);
+        assert_eq!(gates(&mut source, 1), [1.0]);
+        // Unplugged with the key down.
+        writer.release_all();
+        assert_eq!(gates(&mut source, 1), [0.0]);
+        writer.bytes(on, now);
+        assert_eq!(gates(&mut source, 1), [1.0]);
     }
 }

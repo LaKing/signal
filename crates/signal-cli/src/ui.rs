@@ -8,11 +8,8 @@
 //! against its plan instead: every `bind` names a port whose kind and shape
 //! fit its control (`signal_ui::bindings`).
 
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::atomic::Ordering;
 
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -31,6 +28,7 @@ use crate::files::{project_arg, temporary_note};
 use crate::gpu::Gpu;
 use crate::play::{DriverKind, PlayArgs, check, write_wav};
 use crate::render::located;
+use crate::stop::Stopper;
 use crate::{Failure, print_stdout};
 
 /// Each client's queue of outgoing messages.
@@ -173,19 +171,7 @@ pub(crate) fn run(
         }
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        let until_eof = play.seconds.is_none();
-        // Enter stops the run; so does a closed stdin when nothing else would.
-        thread::spawn(move || {
-            let mut line = String::new();
-            match std::io::stdin().lock().read_line(&mut line) {
-                Ok(0) | Err(_) if !until_eof => {}
-                _ => stop.store(true, Ordering::Relaxed),
-            }
-        });
-    }
+    let stopper = Stopper::listen(play.seconds.is_some());
     let pace = Pace {
         null,
         buffer: play.buffer,
@@ -196,7 +182,7 @@ pub(crate) fn run(
     drive(
         &mut host,
         &pace,
-        &|| stop.load(Ordering::Relaxed),
+        &|| stopper.stopped().load(Ordering::Relaxed),
         audio.as_mut(),
     );
     // An output the audio system stopped ends the run: what it recorded is

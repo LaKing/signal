@@ -15,6 +15,7 @@ mod render;
 mod replay;
 mod slot_export;
 mod snapshot;
+mod stop;
 mod ui;
 mod vendor;
 

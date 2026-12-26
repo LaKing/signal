@@ -125,9 +125,12 @@ impl CaptureFeed {
                         }
                     },
                     SideSink::Adapter(input) => {
-                        let taken = input.push(out, time);
+                        // Its own count: a halving adapter takes fewer
+                        // frames than the device gave, and loses none.
+                        let before = input.dropped_frames();
+                        input.push(out, time);
                         side.dropped
-                            .fetch_add((frames - taken) as u64, Ordering::Relaxed);
+                            .fetch_add(input.dropped_frames() - before, Ordering::Relaxed);
                     }
                 }
             }

@@ -12,6 +12,8 @@
 //!   control thread drains ([`InputRecord`]): exactly what the engine read,
 //!   underrun zeros included (ADR 0038 §9). A full record ring is counted,
 //!   never waited for; the record then says it is incomplete.
+//! - A word that is not finite, or beyond ±[`INPUT_BOUND`], is made 0 or the
+//!   bound ([`input_word`]): nothing sent from outside faults a source.
 //! - Frames the source does not deliver read 0 and are counted
 //!   (`missing`). A live device's input ([`RunInput::fade_gaps`], ADR 0038
 //!   §10's hot-plug) fades instead: its last frame to 0 over
@@ -34,6 +36,23 @@ use signal_engine::{Engine, InstanceId};
 /// (ADR 0038 §10: "a departing input reads 0 from the next block with a
 /// 64-frame fade").
 pub const GAP_FADE: usize = 64;
+
+/// The largest magnitude an input word enters the engine with: above any
+/// control's range (a frequency in Hz) and 100 dB over full scale, below the
+/// fault guard's 10⁶ (`docs/semantics.md` §7).
+pub const INPUT_BOUND: f32 = 1e5;
+
+/// A word from outside as the engine reads it: within ±[`INPUT_BOUND`], 0
+/// for one that is not finite. What a device, a controller or the network
+/// sends is not the project's computation: it never faults the source,
+/// which would mute the input for the rest of the run.
+pub fn input_word(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(-INPUT_BOUND, INPUT_BOUND)
+    } else {
+        0.0
+    }
+}
 
 /// The raised-cosine gain at `step` of [`GAP_FADE`] (0 → 0, `GAP_FADE` → 1),
 /// as ADR 0036 §4's fades.
@@ -235,6 +254,10 @@ impl RunInput {
             let got = self.source.read(buffer, offset + at).min(n);
             if let Some(rest) = buffer.get_mut(got * width..) {
                 rest.fill(0.0);
+            }
+            // Before the fade and the record: a replay reads the same words.
+            for x in buffer.iter_mut() {
+                *x = input_word(*x);
             }
             if self.fade {
                 shape(

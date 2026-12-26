@@ -130,3 +130,53 @@ fn midi_values_are_recorded_and_replayed_exactly() {
         "the replay is what was played"
     );
 }
+
+/// The audits of 2026-12-15 (P16): a keyboard plugged in while the run plays
+/// is heard, and one unplugged with a key down lets its note go.
+#[test]
+fn a_keyboard_comes_and_goes_while_it_plays() {
+    let mut keyboard = match MidiInput::open("no such source") {
+        Ok(input) => input,
+        Err(why) => return eprintln!("skipped: {why}"),
+    };
+    let name = format!("Signal late keys {}", std::process::id());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("midi-late");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("project.toml"),
+        "schema_version = 1\n[project]\nname = \"midi\"\nsample_rate = 48000\nseed = 1\n\
+         [instances]\nkeys = { device = { kind = \"midi\", capture = [\"note_gate\"], role = \"keys\" } }\n\
+         out = { module = \"std.audio_out\", gain = 0.5 }\n\
+         [wiring]\nconnections = [\n  { from = \"keys.note_gate\", to = \"out.l\" },\n]\n",
+    )
+    .unwrap();
+    let live = dir.join("live.wav");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_signal"))
+        .args(["play", dir.to_str().unwrap(), "--driver", "null"])
+        .args(["--seconds", "8", "--midi", &format!("keys={name}")])
+        .args(["--record-audio", live.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(run.stderr.take().unwrap()).lines();
+    let mut until = |text: &str| {
+        lines
+            .by_ref()
+            .map_while(Result::ok)
+            .any(|line| line.contains(text))
+    };
+    assert!(until("playing"));
+    keyboard.connect_virtual(&name).unwrap();
+    assert!(until(&format!("MIDI from {name}")), "connected as it came");
+    keyboard.send_virtual(&[0x90, 60, 127]).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    drop(keyboard);
+    assert!(until(&format!("{name} was unplugged")));
+    assert!(run.wait().unwrap().success());
+    let played = samples(&live);
+    let left: Vec<f32> = played.iter().step_by(2).copied().collect();
+    assert!(left.contains(&0.5), "the note was heard");
+    assert_eq!(left.last(), Some(&0.0), "and let go when it was unplugged");
+}

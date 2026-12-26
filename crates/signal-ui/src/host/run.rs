@@ -815,8 +815,11 @@ impl Host {
         let Some(run) = self.run.as_mut() else {
             return;
         };
-        if let Some(failure) = run.external.poll() {
-            self.messages.push(failure);
+        for said in run.external.poll() {
+            if let Some(mode) = self.app.as_mut() {
+                mode.message = Some(said.clone());
+            }
+            self.messages.push(said);
         }
         let mut observed = Observed {
             values: &mut self.live.values,
