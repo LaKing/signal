@@ -22,7 +22,7 @@ use super::{
 use super::{INJECT_DISPATCH, INJECT_MAP, Injected};
 
 /// The device service: adapter, device and the GPU thread. Made by a
-/// [`DevicePool`], which owns it.
+/// [`DevicePool`](crate::pool::DevicePool), which owns it.
 pub struct GpuService {
     pub(super) id: String,
     pub(super) adapter: String,
@@ -161,7 +161,7 @@ impl GpuService {
         &self.identity
     }
 
-    /// Its device's stable id (M2.7-2, [`inventory`]).
+    /// Its device's stable id (M2.7-2, [`inventory`](crate::inventory)).
     pub fn id(&self) -> &str {
         &self.id
     }

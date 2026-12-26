@@ -41,7 +41,7 @@ fn comment_version(comment: &[u8]) -> Option<String> {
 }
 
 /// The project id the archive `bytes` records in its comment
-/// ([`pack_identified`]); `None` when it records none, or one that is not
+/// ([`pack_identified`](crate::archive::pack_identified)); `None` when it records none, or one that is not
 /// [`valid_project_id`].
 pub fn project_id(bytes: &[u8]) -> Result<Option<String>, ArchiveError> {
     let archive = ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;

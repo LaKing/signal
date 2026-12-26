@@ -5,7 +5,7 @@
 //! and `docs/semantics.md` §12, "Real-time runner".
 //!
 //! The runner hands each block's sink inputs to the driver's
-//! [`SinkOutput`] (ADR 0022); what they become on a device is the output
+//! [`SinkOutput`](crate::sink::SinkOutput) (ADR 0022); what they become on a device is the output
 //! adapter's (`signal-output`). A callback that does not return is not
 //! contained, only detected ([`RealtimeConfig::hang_periods`], M2.7-9).
 //!
@@ -169,7 +169,7 @@ struct PendingSwap {
 
 /// Builds a real-time run of `plan`: the [`Runner`] for the audio thread and
 /// the [`Controller`] for the control thread. Which of the plan's sinks the
-/// run serves, and how, is the driver's [`SinkOutput`]'s (ADR 0022); a swap
+/// run serves, and how, is the driver's [`SinkOutput`](crate::sink::SinkOutput)'s (ADR 0022); a swap
 /// must keep the plan's sinks ([`SinksChanged`]).
 pub fn realtime(
     plan: &ExecutionPlan,

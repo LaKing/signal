@@ -1,7 +1,7 @@
 //! Live edits from project files (ADR 0006, D17): [`ProjectWatcher`] notices
 //! that a project folder's files changed, and [`send_edit`] turns a changed
-//! project into commands on a real-time [`Controller`], recorded through a
-//! [`LiveRecorder`]. Control-thread code: it allocates and does I/O.
+//! project into commands on a real-time `Controller`, recorded through a
+//! `LiveRecorder`. Control-thread code: it allocates and does I/O.
 use std::fmt;
 
 mod edits;

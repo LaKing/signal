@@ -347,7 +347,7 @@ test('Fit and a breadcrumb zoom out to their level and leave what is below them'
 // parameter's name for a screen reader.
 test('the sidebar’s parameter selector and slider are named for a screen reader', async () => {
   const { readFileSync } = await import('node:fs');
-  const source = readFileSync(new URL('./schematic.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('./schematic/side.js', import.meta.url), 'utf8');
   const made = source.indexOf("const input = isDiscrete(row) ? html('select', {})");
   assert.ok(made > 0, 'the sidebar makes its selector or slider');
   const named = source.indexOf("input.setAttribute('aria-label', row.name);", made);

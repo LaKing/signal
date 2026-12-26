@@ -190,9 +190,9 @@ pub struct EngineConfig {
     /// (ADR 0035 §4).
     pub seed: u64,
     /// The capacity of each incremental input queue: pushed external events
-    /// ([`Engine::push_external`]) and pushed edits ([`Engine::push_suspend`]).
+    /// ([`Engine::push_external`](crate::engine::Engine::push_external)) and pushed edits ([`Engine::push_suspend`](crate::engine::Engine::push_suspend)).
     pub queue_capacity: usize,
-    /// The most frames [`Engine::run_block`] runs at once, and the `max_frames`
+    /// The most frames [`Engine::run_block`](crate::engine::Engine::run_block) runs at once, and the `max_frames`
     /// every primitive is prepared with. A performance setting: it never
     /// changes the output.
     pub block_capacity: usize,
@@ -201,7 +201,7 @@ pub struct EngineConfig {
     /// ([`performance_cores`](crate::performance_cores), read once; one
     /// fewer in real time, [`realtime_threads`](crate::realtime_threads)). A
     /// machine setting: it never changes the output, and never appears in a
-    /// project. [`Engine::config`] reports the resolved number.
+    /// project. [`Engine::config`](crate::engine::Engine::config) reports the resolved number.
     pub threads: usize,
     /// Whether the engine runs in real time ([`realtime`](crate::realtime) sets
     /// it). A module with a declared latency (ADR 0019 §3) is then never
@@ -218,7 +218,7 @@ pub struct EngineConfig {
     pub record_boundary_data: bool,
     /// Offline exact replay (M2.7-4, `docs/semantics.md` §15): every due
     /// result of a latent module follows the outcome pushed with
-    /// [`Engine::push_boundary`] instead of being waited for.
+    /// [`Engine::push_boundary`](crate::engine::Engine::push_boundary) instead of being waited for.
     pub scripted_boundaries: bool,
     /// When segments run on the workers (tests and the bench).
     #[doc(hidden)]
@@ -226,10 +226,10 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
-    /// The default [`queue_capacity`](EngineConfig::queue_capacity).
+    /// The default [`queue_capacity`](crate::EngineConfig::queue_capacity).
     pub const DEFAULT_QUEUE_CAPACITY: usize = 4096;
 
-    /// The default [`block_capacity`](EngineConfig::block_capacity).
+    /// The default [`block_capacity`](crate::EngineConfig::block_capacity).
     pub const DEFAULT_BLOCK_CAPACITY: usize = 256;
 
     /// A configuration with the default queue and block capacities.
@@ -249,7 +249,7 @@ impl EngineConfig {
 }
 
 /// A recorded outcome of a latent module's due block, pushed for an exact
-/// replay ([`Engine::push_boundary`], M2.7-4).
+/// replay ([`Engine::push_boundary`](crate::engine::Engine::push_boundary), M2.7-4).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scripted {
     /// The result was missed: the engine asks `due` once, without waiting,
@@ -259,7 +259,7 @@ pub enum Scripted {
     /// The result was delivered: with the recorded words, which the module
     /// shows in place of its device's; without, the engine waits for it.
     /// With the recorded hash (M2.7-8), the result shown is checked against
-    /// it ([`take_boundary_hash_mismatch`](Engine::take_boundary_hash_mismatch)).
+    /// it ([`take_boundary_hash_mismatch`](crate::Engine::take_boundary_hash_mismatch)).
     Delivered {
         /// The recorded words, if the session has them.
         words: Option<Box<[f32]>>,
@@ -302,11 +302,11 @@ pub struct ExternalEvent {
     pub payload: EventPayload,
 }
 
-/// [`Engine::push_external`] found its queue full; the event is handed back.
+/// [`Engine::push_external`](crate::engine::Engine::push_external) found its queue full; the event is handed back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalFull(pub ExternalEvent);
 
-/// [`Engine::push_suspend`] or [`Engine::push_resume`] found the edit queue
+/// [`Engine::push_suspend`](crate::engine::Engine::push_suspend) or [`Engine::push_resume`](crate::engine::Engine::push_resume) found the edit queue
 /// full; the address is handed back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditFull(pub InstanceAddress);

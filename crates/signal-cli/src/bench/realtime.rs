@@ -79,7 +79,7 @@ const BASE_SCHEDULE: Schedule = Schedule {
     ..Schedule::DEFAULT
 };
 
-/// The schedule named by an `--rt-schedule` value (see [`BenchArgs`]) for
+/// The schedule named by an `--rt-schedule` value (see [`BenchArgs`](crate::bench::BenchArgs)) for
 /// `threads` threads.
 pub(super) fn rt_schedule(spec: &str, period_ns: u64, threads: usize) -> Result<Schedule, Failure> {
     match spec {

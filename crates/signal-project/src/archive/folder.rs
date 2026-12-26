@@ -210,7 +210,7 @@ pub(super) fn outside_includes(dir: &Path, root: &Path) -> Vec<String> {
     outside
 }
 
-/// The files [`pack`] would take from `dir`, by their paths: what a
+/// The files [`pack`](crate::archive::pack) would take from `dir`, by their paths: what a
 /// project reads, never hidden files, `.git` or anything else in the
 /// folder.
 pub fn project_file_paths(dir: &Path) -> Result<Vec<PathBuf>, ArchiveError> {

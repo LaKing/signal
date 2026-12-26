@@ -21,7 +21,7 @@ pub struct FirstRun {
     pub threads: u32,
 }
 
-/// What a [`Host`] runs.
+/// What a [`Host`](crate::host::Host) runs.
 pub struct HostConfig {
     /// The project folder.
     pub dir: PathBuf,
@@ -57,7 +57,7 @@ pub struct HostConfig {
     pub ceiling: Option<f64>,
 }
 
-/// What Signal.app's server runs ([`Host::new_app`]): the Setup file, the
+/// What Signal.app's server runs ([`Host::new_app`](crate::host::Host::new_app)): the Setup file, the
 /// project folder to open (else the Setup's last project), the modules,
 /// the devices, the compute inventory and the servers.
 pub struct AppHostConfig {

@@ -37,7 +37,7 @@ test('an address entry, and the messages', () => {
 const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('every page shows the unsaved indicator', () => {
-  for (const page of ['index.html', 'app/app.js', 'controls/panel.js']) {
+  for (const page of ['index.html', 'app/elements/messages.js', 'controls/panel.js']) {
     assert.match(source(page), /unsavedLine\(/, `${page} shows no unsaved line`);
   }
   const raw = source('index.html');

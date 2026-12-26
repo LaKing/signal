@@ -118,7 +118,7 @@ pub struct Host {
     /// reload, and the live edits of plan ports that are no control.
     live: LiveState,
     reports: Vec<Report>,
-    /// Instances muted since the last poll ([`Observed`]).
+    /// Instances muted since the last poll (`Observed`).
     muted: Vec<Muted>,
     /// Sleep group states observed since the last poll (ADR 0044 §11).
     sleeps: Vec<(String, bool)>,

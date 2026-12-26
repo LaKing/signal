@@ -42,6 +42,9 @@ Development runs through **devpanel** (`~/devpanel`, project `signal-project`); 
 8. **Don't build ahead of the roadmap.** Create crates, port types, and features when a milestone or test project needs them.
 9. **`unsafe` is denied workspace-wide.** Exceptions need an ADR and a single audited module: `signal-contract/src/alloc_counter.rs` (ADR 0017), `signal-audio/src/rt_thread.rs` (ADR 0019 §4), `signal-engine/src/shared.rs` (ADR 0020), `signal-audio/src/device_props.rs` (ADR 0036; reads CoreAudio properties only, never sets one) and `signal-audio/src/midi_in.rs` (ADR 0057 §3; receives MIDI through CoreMIDI, sends nothing to a device).
 
+## File length
+No source file is over 1000 lines (a test checks: `crates/signal-cli/tests/file_length.rs`, which names the two exceptions). Aim for a few hundred, split by what the parts do: a module's children beside it (`foo.rs`, `foo/part.rs`), a test binary's in `tests/foo/` by `#[path]`, a custom element's methods in `ui/controls/<name>/` (`withParts`, `ui/lib/with-parts.js`). The file that was split still offers what it offered, so its users do not change.
+
 ## Terminology
 Use the terms in `docs/00-vision.md` §3a consistently: Project, Module, Primitive, Composite, Instance, Port, Connection, Parameter, Preset, Library, Setup.
 

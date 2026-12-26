@@ -73,7 +73,7 @@ pub enum AdapterError {
     /// A jitter margin or loop constant negative or not finite.
     Loop,
     /// Rates no staging converts within ADR 0052 §4's targets
-    /// ([`staging`]).
+    /// ([`staging`](crate::adapter::decimator::staging)).
     Ratio,
 }
 

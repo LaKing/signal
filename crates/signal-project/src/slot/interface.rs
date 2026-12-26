@@ -146,7 +146,7 @@ pub struct AutoFrom {
     /// The defining end's side.
     pub end: AutoEnd,
     /// The defining end: a host endpoint qualified by the level as
-    /// [`SlotResolution::slot`] is (`/osc.out`, `rack/osc.out`), or the
+    /// [`SlotResolution::slot`](crate::slot::SlotResolution::slot) is (`/osc.out`, `rack/osc.out`), or the
     /// content's port name; `None` for the default.
     pub port: Option<String>,
 }

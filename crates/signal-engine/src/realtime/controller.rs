@@ -19,7 +19,7 @@ use crate::error::EngineError;
 use crate::log::{FaultReason, InstanceId, LogLine, LogRecord};
 
 /// The control-thread half of a real-time run: sends commands to the
-/// [`Runner`], prepares swaps, and drains what it sends back
+/// [`Runner`](crate::realtime::runner::Runner), prepares swaps, and drains what it sends back
 /// ([`poll`](Controller::poll)). Allocates (it builds plans) but performs no
 /// file I/O.
 ///
@@ -248,7 +248,7 @@ impl Controller {
     /// value (read with the plan that wrote it) to `sink`, and calls
     /// [`frontier`](ControlSink::frontier) with the status's next frame.
     /// First it looks for a hung callback
-    /// ([`hang_periods`](RealtimeConfig::hang_periods)); reporting one
+    /// ([`hang_periods`](crate::RealtimeConfig::hang_periods)); reporting one
     /// allocates.
     pub fn poll(&mut self, sink: &mut impl ControlSink) {
         self.watch(sink);
@@ -369,7 +369,7 @@ impl Controller {
     }
 
     /// Hang detection (M2.7-9): a callback seen running for
-    /// [`hang_periods`](RealtimeConfig::hang_periods) periods is counted
+    /// [`hang_periods`](crate::RealtimeConfig::hang_periods) periods is counted
     /// once and reported with the instances whose calls have not returned.
     /// It only reads the probe; nothing reaches the runner.
     pub(super) fn watch(&mut self, sink: &mut impl ControlSink) {
@@ -429,7 +429,7 @@ impl Controller {
     }
 
     /// The frame to swap out an instance suspended at `suspend`
-    /// ([`Engine::removal_swap_frame`]).
+    /// ([`Engine::removal_swap_frame`](crate::engine::Engine::removal_swap_frame)).
     pub fn removal_swap_frame(&self, suspend: Frame) -> Frame {
         Frame(suspend.0.saturating_add(self.fade))
     }

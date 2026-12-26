@@ -125,10 +125,18 @@ try {
     for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 4 });
   };
   const wired = async () => JSON.stringify((await run('return p.graph.top.connections.map(c=>c.from+" > "+c.to)')).sort());
-  /** The plane shows connections `want` (sorted) before the next step. */
-  const settled = (what, want) => until(`${what} (said: see below)`, async () => (await wired()) === want).catch(async (e) => {
-    throw new Error(`${e.message}; the plane says: ${await said()}`);
-  });
+  /** Where every port of the Wiring is drawn. */
+  const ports = () => run(`return JSON.stringify((p.stacks.get(p.focused)?.wiringItems??[]).filter(i=>i.kind==='port').map(i=>[i.port.side,i.port.address,i.x,i.y]))`);
+  /** The plane shows connections `want` (sorted), its ports drawn for them and still, before the next step: the graph comes first, its layout after. */
+  const settled = (what, want) =>
+    until(`${what} (said: see below)`, async () => {
+      if ((await wired()) !== want || !(await run('return p.laidOut===p.graphKey'))) return false;
+      const drawn = await ports();
+      await wait(300);
+      return drawn === (await ports());
+    }).catch(async (e) => {
+      throw new Error(`${e.message}; the plane says: ${await said()}; its connections: ${await wired()}`);
+    });
   const pin = (side, address) =>
     run(`const s=p.stacks.get(p.focused),q=p.focusRect(),b=p.stage.getBoundingClientRect(),i=s.wiringItems?.find(i=>i.kind==='port'&&i.port.side===${JSON.stringify(side)}&&i.port.address===${JSON.stringify(address)});
       return i?{x:b.left+p.view.x+(q.x+i.x)*p.view.k,y:b.top+p.view.y+(q.y+i.y)*p.view.k}:null;`);
@@ -153,6 +161,8 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
   await until('the plane', () => run('return Boolean(p?.graph&&p.model&&p.stacks?.get(p.focused)?.layout)').catch(() => false), 60000);
+  // Which graph the plane is laid out for: `recompute` runs once its files are read, after the graph is in.
+  await run('const laid=p.recompute.bind(p);p.recompute=()=>{laid();p.laidOut=p.graphKey;};');
   await wait(1500);
   await level('wiring');
 

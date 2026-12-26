@@ -1,5 +1,5 @@
 //! `signal bench` (V13): what the per-frame engine costs at 96 kHz, as input to
-//! D-EXEC-3 (`docs/benchmarks.md`). It drives the offline [`Engine`] one frame
+//! D-EXEC-3 (`docs/benchmarks.md`). It drives the offline [`Engine`](signal_engine::Engine) one frame
 //! at a time (and, for the block rows, *k* frames at a time), exactly as it
 //! runs; the only instrumentation is a clock read around each repeat of
 //! [`REPEAT_FRAMES`] frames, here and nowhere else.

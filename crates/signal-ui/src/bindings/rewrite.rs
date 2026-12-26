@@ -5,7 +5,7 @@ use std::path::Path;
 use super::panel_files;
 use super::scan::elements;
 
-/// ADR 0037 §2: `text` (a panel) with every bound address ([`Element::bound`]) equal to an old
+/// ADR 0037 §2: `text` (a panel) with every bound address ([`Element::bound`](crate::bindings::Element::bound)) equal to an old
 /// address of `renames` (`/fx.x` → `/fx.input`, a slot port renamed)
 /// rewritten to its new one, where the source spells it as it reads (an
 /// address written with character references is left alone); `None` when
@@ -85,7 +85,7 @@ pub fn references(ui: &Path, prefixes: &[String]) -> Vec<(String, usize, String)
 }
 
 /// The addresses under `prefixes` that the panels in `ui` name in any
-/// binding attribute ([`Element::bound`]), in file order.
+/// binding attribute ([`Element::bound`](crate::bindings::Element::bound)), in file order.
 pub fn bound_addresses(ui: &Path, prefixes: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for path in panel_files(ui).unwrap_or_default() {

@@ -8,6 +8,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 const ui = new URL('../../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, ui), 'utf8');
+/** The page's own code: app.js and its elements (ui/app/elements/). */
+const appFiles = ['app/app.js', ...readdirSync(new URL('app/elements/', ui)).map((f) => `app/elements/${f}`)];
 const noComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 const SCROLLS = /overflow(-x|-y)?\s*:\s*(auto|scroll)/g;
 
@@ -47,7 +49,7 @@ test('nothing inside a tab or a panel scrolls on its own', () => {
   // A fifth (the owner's, 2026-11-04): the Deck's sidebar, the schematic
   // sidebar's successor, a column at the plane's left whose body scrolls
   // inside it; the plane itself never scrolls.
-  const allowed = { 'schematic.js': ['.side-body'], 'module-browser.js': ['.browser .tree', '.browser .detail'], 'slot-dialogs.js': ['.slot-dialog .body'], 'plane/css.js': ['.editor-body', '.side'] };
+  const allowed = { 'schematic/css.js': ['.side-body'], 'module-browser.js': ['.browser .tree', '.browser .detail'], 'slot-dialogs.js': ['.slot-dialog .body'], 'plane/css.js': ['.editor-body', '.side'] };
   for (const file of controls) {
     const text = read(`controls/${file}`);
     if (!allowed[file]) assert.deepEqual([...text.matchAll(SCROLLS)], [], file);
@@ -56,7 +58,7 @@ test('nothing inside a tab or a panel scrolls on its own', () => {
       assert.deepEqual(scrollers(text), allowed[file], file);
     }
   }
-  for (const file of ['app/app.js', 'app/setup.js']) assert.deepEqual([...read(file).matchAll(SCROLLS)], [], file);
+  for (const file of [...appFiles, 'app/setup.js']) assert.deepEqual([...read(file).matchAll(SCROLLS)], [], file);
   for (const panel of panels) {
     const text = read(panel);
     assert.deepEqual([...text.matchAll(SCROLLS)], [], panel);
@@ -78,7 +80,7 @@ test('readouts, marks, columns and the status keep their size', () => {
   assert.match(css, /\.compact-status \.line \{ width: 25ch;/, 'the status is as wide as compactStatus');
   assert.match(css, /signal-app-meters \{ display: block; height: 250px;/, 'the meters box keeps its height');
   assert.match(css, /\.messages \{[^}]*height: [\d.]+em; overflow: hidden;/, 'the messages keep their height');
-  const app = read('app/app.js');
+  const app = appFiles.map(read).join('\n');
   assert.match(app, /mark\.style\.visibility = 'hidden'/, 'a row’s unsaved mark keeps its space');
   assert.match(app, /this\.unsaved\.style\.visibility = line \? 'visible' : 'hidden'/);
   assert.match(read('controls/panel.js'), /this\.\$\('\.unsaved'\)\.style\.visibility = line \? 'visible' : 'hidden'/);

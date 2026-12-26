@@ -10,7 +10,7 @@ use super::VendorError;
 use crate::transaction;
 use crate::{COMPOSITES, SourceFile};
 
-/// The files [`vendor`] wrote, so that a failure can take them back: each
+/// The files [`vendor`](crate::vendor::vendor) wrote, so that a failure can take them back: each
 /// file is staged first ([`transaction::stage`]), each new file then linked
 /// to its own name (a link never replaces a file), and each rewritten
 /// project file renamed over its original last. On a failure the new files

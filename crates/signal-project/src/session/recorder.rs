@@ -373,8 +373,8 @@ impl SessionRecorder {
 
     /// Records the capture sides' records (ADR 0038 §9): one per source of
     /// the plans, written as `[[inputs]]` and `inputs/<slot>.f32`.
-    /// [`LiveRecorder::finish`] sets them for a run given its records
-    /// ([`LiveRecorder::with_inputs`]).
+    /// [`LiveRecorder::finish`](crate::session::live::LiveRecorder::finish) sets them for a run given its records
+    /// ([`LiveRecorder::with_inputs`](crate::session::live::LiveRecorder::with_inputs)).
     pub fn set_inputs(&mut self, inputs: Vec<SessionInput>) {
         self.inputs = inputs;
     }
@@ -411,7 +411,7 @@ impl SessionRecorder {
     }
 
     /// Writes the session directory `dir`, which must not exist or be empty.
-    /// The session is validated first, as [`Session::load`] would; an invalid
+    /// The session is validated first, as [`Session::load`](crate::session::load::Session::load) would; an invalid
     /// one is not written.
     pub fn write(&self, dir: &Path) -> Result<(), SessionError> {
         if !self.history {

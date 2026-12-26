@@ -198,7 +198,7 @@ const OWN_STOP_WAIT: Duration = Duration::from_millis(100);
 /// CoreAudio object is not found. A device that runs for this process is
 /// read again for up to [`OWN_STOP_WAIT`] until it no longer does (measured
 /// on BlackHole 64ch, 2026-10-23: it reads stopped at once after
-/// [`CoreAudioDriver::stop`]); one that still does then (Signal's input on
+/// `CoreAudioDriver::stop`); one that still does then (Signal's input on
 /// it) is taken as in use.
 pub(super) fn state_of(device: &Device) -> DeviceState {
     let Ok(object) = object_of(device) else {

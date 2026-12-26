@@ -580,7 +580,7 @@ impl Engine {
         Engine::with_waiter(plan, registry, config, external, None)
     }
 
-    /// [`new`](Engine::new), with `make` making the workers' [`Waiter`]
+    /// [`new`](Engine::new), with `make` making the workers' [`Waiter`](crate::wake::Waiter)
     /// (`crate::Waiter`) when the schedule's policy is `semaphore`. Without
     /// it, or if it fails ([`waiter_error`](Engine::waiter_error)), the
     /// workers park.

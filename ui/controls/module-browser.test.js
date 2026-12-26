@@ -516,7 +516,7 @@ function bareClasses(selector) {
 /** The host roots' CSS but the browser's own: <signal-schematic>'s and a control's (<signal-slot>, the Load dialog's other host). */
 function hostCss() {
   const base = cssIn('./base.js', 'export const BASE_CSS', { ENTRY_CSS });
-  const schematic = cssIn('./schematic.js', 'const CSS =', { ENTRY_CSS, EDITOR_CSS, MENU_CSS, BOARD_CSS });
+  const schematic = cssIn('./schematic/css.js', 'const CSS =', { ENTRY_CSS, EDITOR_CSS, MENU_CSS, BOARD_CSS });
   const slot = cssIn('./slot.js', 'static css =', { BROWSER_CSS, EDITOR_CSS: PANEL_EDITOR_CSS });
   // The plane hosts the browser too (Add module… at the Engine, step 3 of 2026-11-03).
   const plane = cssIn('./plane/css.js', 'const CSS =', { BROWSER_CSS, BAR_CSS: cssIn('./plane/css.js', 'const BAR_CSS =', {}) });

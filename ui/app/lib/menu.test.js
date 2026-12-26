@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { menuAction, pageHandlesShortcuts, panelReloads, panelSource } from './menu.js';
 
 const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+/** The page's own code: app.js and its elements (ui/app/elements/). */
+const elements = new URL('../elements/', import.meta.url);
+const app = [new URL('../app.js', import.meta.url), ...readdirSync(elements).map((f) => new URL(f, elements))].map((f) => readFileSync(f, 'utf8')).join('\n');
 
 test('in a browser the page runs the app commands it can (Open, Save, Interface Setup, Restart, Settings, Keyboard Shortcuts)', () => {
   assert.equal(menuAction('file.open'), 'open');

@@ -29,9 +29,9 @@ pub(super) struct Accept {
     pub(super) next: Arc<AtomicU64>,
     /// Connections with a thread ([`MAX_CLIENTS`]).
     pub(super) clients: Arc<AtomicUsize>,
-    /// The bytes of large messages waiting ([`LARGE_INBOUND`]).
+    /// The bytes of large messages waiting ([`LARGE_INBOUND`](crate::server::LARGE_INBOUND)).
     pub(super) large: Arc<AtomicUsize>,
-    /// The admission deadline in microseconds ([`ADMISSION_DEADLINE`]).
+    /// The admission deadline in microseconds ([`ADMISSION_DEADLINE`](crate::server::ADMISSION_DEADLINE)).
     pub(super) admission: AtomicU64,
     /// Connections past the limit, for the refusal threads.
     pub(super) refusals: SyncSender<Box<dyn Transport>>,

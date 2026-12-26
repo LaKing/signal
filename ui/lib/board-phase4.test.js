@@ -302,7 +302,8 @@ test('a via measured a fraction off a half unit snaps the same way (a plate meas
 });
 
 test('nothing a wire is drawn with fills it: no rule of the schematic’s or the board’s CSS fills a class a wire’s path carries (the coordinator’s check of 3f32ab2: a `leg` tone took the pins’ legs’ fill)', () => {
-  const css = `${read('ui/controls/schematic.js')}\n${read('ui/controls/schematic-board.js')}`;
+  const css = `${read('ui/controls/schematic/css.js')}\n${read('ui/controls/schematic-board.js')}`;
+  assert.ok(css.match(/\{[^{}]*fill:/g).length > 10, 'the rules are read');
   const wireClasses = new Set(['wire', 'signal', 'events', 'vector', 'binding', 'tone-leg', 'dashed', 'crossing', 'raised', 'hover', 'selected', 'traced', 'link']);
   // Every class a wire's tone can give, at every level of a scene zoomed into the synth.
   const of = studio();

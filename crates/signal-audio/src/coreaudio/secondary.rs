@@ -27,7 +27,7 @@ pub(super) const SECONDARY_RETRY: Duration = Duration::from_secs(1);
 /// The longest wait between two opens of a failing secondary device.
 pub(super) const SECONDARY_RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// The most [`CoreAudioDriver::stop`] lets the secondary devices play out
+/// The most `CoreAudioDriver::stop` lets the secondary devices play out
 /// what their adapters hold (the clock's fade-out included) before their
 /// streams stop: each waits its adapter's latency, its periods and its
 /// stop's fade.

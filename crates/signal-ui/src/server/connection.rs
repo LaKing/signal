@@ -67,7 +67,7 @@ pub(super) fn error_text(code: &str, message: &str) -> String {
 
 impl Connection {
     /// Serves a connection admitted with a place, which must have said
-    /// `hello` with the token by `until` ([`ADMISSION_DEADLINE`]).
+    /// `hello` with the token by `until` ([`ADMISSION_DEADLINE`](crate::server::ADMISSION_DEADLINE)).
     pub(super) fn run<S: Transport>(self, stream: S, until: Instant) {
         if stream.read_timeout(Some(HANDSHAKE_POLL)).is_err()
             || stream.write_timeout(Some(WRITE_POLL)).is_err()
@@ -216,7 +216,7 @@ impl Connection {
 }
 
 impl Connection {
-    /// Waits for room for a large message of `bytes` ([`LARGE_INBOUND`]),
+    /// Waits for room for a large message of `bytes` ([`LARGE_INBOUND`](crate::server::LARGE_INBOUND)),
     /// writing what is queued for the client meanwhile; None when the
     /// client is to go (stop, eviction, a stalled socket).
     fn room<S: Read + Write>(

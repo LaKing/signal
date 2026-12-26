@@ -13,7 +13,7 @@ use super::{Prepared, VendorError, project_sources};
 use crate::{COMPOSITES, Library, PROJECT_FILE, Project, valid_name};
 
 /// Checks what vendoring `reference` into `dir` would write, writing nothing
-/// (the checks of [`vendor`]: names, existing files, parsing, and that the
+/// (the checks of [`vendor`](crate::vendor::vendor): names, existing files, parsing, and that the
 /// project would still load).
 pub fn prepare(
     dir: &Path,

@@ -19,7 +19,7 @@ use crate::pool::Pool;
 
 impl Engine {
     /// Suspends `instance` from `frame` on (ADR 0016 §1a): its time stops until a
-    /// [`resume`](Engine::resume). Call it before the frame runs; it may allocate.
+    /// [`resume`](crate::Engine::resume). Call it before the frame runs; it may allocate.
     pub fn suspend(&mut self, instance: &InstanceAddress, frame: Frame) -> Result<(), EngineError> {
         self.schedule_edit(instance, frame, EditKind::Suspend)
     }
@@ -83,11 +83,11 @@ impl Engine {
     /// is applied on the next frame, which its log records name (§12). Its
     /// target is resolved when it is staged, against the plan running then;
     /// an unknown target or a non-finite value is counted in
-    /// [`input_discards`](Engine::input_discards), not logged. Sequence numbers
+    /// [`input_discards`](crate::Engine::input_discards), not logged. Sequence numbers
     /// must be unique across the up-front list and pushed events.
     ///
     /// A full queue hands the event back. Used events stay in the queue until
-    /// [`reclaim_externals`](Engine::reclaim_externals).
+    /// [`reclaim_externals`](crate::Engine::reclaim_externals).
     pub fn push_external(&mut self, event: ExternalEvent) -> Result<(), ExternalFull> {
         if self.queue.len() >= self.config.queue_capacity {
             return Err(ExternalFull(event));
@@ -107,7 +107,7 @@ impl Engine {
     /// effective frame is the latest of `frame`, the next frame and the previous
     /// pushed edit's. The instance is resolved when the edit applies; an edit
     /// that names no instance of the plan then, or does not fit its state, is
-    /// counted in [`input_discards`](Engine::input_discards).
+    /// counted in [`input_discards`](crate::Engine::input_discards).
     pub fn push_suspend(
         &mut self,
         instance: InstanceAddress,
@@ -116,7 +116,7 @@ impl Engine {
         self.push_edit(instance, frame, EditKind::Suspend)
     }
 
-    /// Queues a resume of `instance`; see [`push_suspend`](Engine::push_suspend).
+    /// Queues a resume of `instance`; see [`push_suspend`](crate::Engine::push_suspend).
     pub fn push_resume(&mut self, instance: InstanceAddress, frame: Frame) -> Result<(), EditFull> {
         self.push_edit(instance, frame, EditKind::Resume)
     }
@@ -152,12 +152,12 @@ impl Engine {
     }
 
     /// Exact replay (M2.7-4, offline, with
-    /// [`scripted_boundaries`](EngineConfig::scripted_boundaries)): queues the
+    /// [`scripted_boundaries`](crate::EngineConfig::scripted_boundaries)): queues the
     /// recorded outcome of `instance`'s due block at `frame`. Push them in
     /// frame order, before the block that holds their frame runs. The
     /// instance is resolved against the plan running then; an outcome that
     /// meets no due frame is counted in
-    /// [`boundary_mismatches`](Engine::boundary_mismatches). A full queue
+    /// [`boundary_mismatches`](crate::Engine::boundary_mismatches). A full queue
     /// hands the outcome back.
     pub fn push_boundary(
         &mut self,
@@ -207,7 +207,7 @@ impl Engine {
             .sort_unstable_by_key(|s| (s.slot, s.frame));
     }
 
-    /// The earliest frame after [`next_frame`](Engine::next_frame) at which
+    /// The earliest frame after [`next_frame`](crate::Engine::next_frame) at which
     /// queued input takes effect: a pushed event, a pushed edit or a
     /// scheduled edit. The real-time runner splits its blocks there.
     /// Allocates nothing.

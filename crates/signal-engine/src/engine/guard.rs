@@ -256,7 +256,7 @@ pub(super) fn restore<R, S, E>(g: &mut Gather<'_, R, S, E>) {
 /// fault guard, frame by frame, then that frame's outputs become visible,
 /// with the resume (or swap) fade-in on `audio` outputs. A fault found at
 /// frame n acts exactly from n: the outputs fade from what readers saw at
-/// n − 1. Returns the fault for [`finish`].
+/// n − 1. Returns the fault for `finish`.
 pub(super) fn commit<R: Own>(
     fx: &Fixed<'_>,
     r: &mut Run<'_, R>,

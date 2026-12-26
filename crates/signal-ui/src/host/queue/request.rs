@@ -24,7 +24,7 @@ pub(in crate::host) enum Job {
     /// A client's message, answered when it runs: one that writes files
     /// (`lock`: it runs holding the writer lock), or one kept behind them
     /// in the client's order ([`class_of`]). `kind` and `address` say
-    /// which values it can change ([`LockQueue::queued_for`]).
+    /// which values it can change ([`LockQueue::queued_for`](crate::host::queue::LockQueue::queued_for)).
     Message {
         client: u64,
         id: Value,
@@ -42,8 +42,8 @@ pub(in crate::host) enum Job {
         #[allow(dead_code)]
         permit: Option<Permit>,
     },
-    /// A Save or Save As of the open project ([`Host::save_document_then`],
-    /// [`Host::save_as_then`]): run holding the lock, so its corrections
+    /// A Save or Save As of the open project ([`Host::save_document_then`](crate::host::Host::save_document_then),
+    /// [`Host::save_as_then`](crate::host::Host::save_as_then)): run holding the lock, so its corrections
     /// are written first, after every file request queued before it.
     Save {
         save_as: Option<PathBuf>,
@@ -55,16 +55,16 @@ pub(in crate::host) enum Job {
         edit: WindowsEdit,
         done: SaveDone,
     },
-    /// The unsaved controls' write ([`Host::write_unsaved_then`]).
+    /// The unsaved controls' write ([`Host::write_unsaved_then`](crate::host::Host::write_unsaved_then)).
     Unsaved { done: SaveDone },
 }
 
 /// A request to the host, from any of its entry paths: a client's message
-/// ([`Host::handle`]), the window layout's write
-/// ([`Host::write_windows_then`]), the unsaved controls' write
-/// ([`Host::write_unsaved_then`]), and the window's Saves and Save As
-/// ([`Host::save_document`], [`Host::save_document_then`],
-/// [`Host::save_as_then`]). Each goes through [`Host::submit`]: run at
+/// ([`Host::handle`](crate::host::Host::handle)), the window layout's write
+/// ([`Host::write_windows_then`](crate::host::Host::write_windows_then)), the unsaved controls' write
+/// ([`Host::write_unsaved_then`](crate::host::Host::write_unsaved_then)), and the window's Saves and Save As
+/// ([`Host::save_document`](crate::host::Host::save_document), [`Host::save_document_then`](crate::host::Host::save_document_then),
+/// [`Host::save_as_then`](crate::host::Host::save_as_then)). Each goes through [`Host::submit`](crate::host::Host::submit): run at
 /// once, queued behind the writer lock, or (a Save that refuses to wait)
 /// refused.
 pub(in crate::host) enum Request {
@@ -98,13 +98,13 @@ pub(in crate::host) enum Request {
 /// What a Save does while requests wait for the writer lock (ADR 0048).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::host) enum WhenWaiting {
-    /// Refused, nothing saved ([`Host::save_document`], [`Host::save_as`]): a Save made now
+    /// Refused, nothing saved ([`Host::save_document`](crate::host::Host::save_document), [`Host::save_as`](crate::host::Host::save_as)): a Save made now
     /// would leave out writes asked before it. Otherwise it is written
-    /// before [`Host::submit`] returns, without the queue.
+    /// before [`Host::submit`](crate::host::Host::submit) returns, without the queue.
     Refuse,
     /// Queued behind them, as `project.save` is, and also while its
     /// corrections need the lock another writer holds
-    /// ([`Host::save_document_then`], [`Host::save_as_then`]).
+    /// ([`Host::save_document_then`](crate::host::Host::save_document_then), [`Host::save_as_then`](crate::host::Host::save_as_then)).
     Queue,
 }
 

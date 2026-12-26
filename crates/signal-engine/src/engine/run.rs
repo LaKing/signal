@@ -100,7 +100,7 @@ pub(super) fn run_inner(fx: &Fixed<'_>, access: &mut Access<'_>, unit: &Unit, a:
 }
 
 /// What a sleep group's unit does with its members and reads (ADR 0044
-/// §11): through views ([`Access`]) or the whole plan ([`Whole`]).
+/// §11): through views ([`Access`]) or the whole plan ([`Whole`](crate::engine::whole::Whole)).
 pub(super) trait GroupIo {
     /// Runs one of the group's own units over frames `a..b`, awake.
     fn run(&mut self, fx: &Fixed<'_>, unit: &Unit, a: usize, b: usize);

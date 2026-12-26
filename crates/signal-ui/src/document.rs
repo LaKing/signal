@@ -121,7 +121,7 @@ pub struct Document {
     saved: Arc<Vec<u8>>,
     /// The SHA-256 of the file's bytes as opened or last written here: a
     /// Save to the file is refused when it holds other bytes
-    /// ([`conflict`]).
+    /// (`conflict`).
     on_disk: String,
     look: Look,
     looked: Option<Instant>,

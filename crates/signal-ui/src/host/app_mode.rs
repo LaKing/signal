@@ -68,7 +68,7 @@ pub(super) struct AppMode {
     pub(super) last: Option<Value>,
     /// The power switch (application state, never written anywhere).
     pub(super) power: app::Power,
-    /// The open project plays while switched on ([`AppHostConfig::plays`]).
+    /// The open project plays while switched on ([`AppHostConfig::plays`](crate::host::config::AppHostConfig::plays)).
     pub(super) plays: bool,
     /// Stopped on purpose (`transport.stop`): with `plays`, Setup ▸ Apply
     /// then plays nothing; the next open, switch-on or restart plays again.
@@ -82,16 +82,16 @@ pub(super) struct AppMode {
     /// its failure waits for a change, not for another try.
     pub(super) retrying: bool,
     /// Retries of the device in a row ([`Host::retry_device`]): each doubles
-    /// the wait before the next look, and after [`MAX_DEVICE_RETRIES`] the
+    /// the wait before the next look, and after `MAX_DEVICE_RETRIES` the
     /// wait ends. Reset by a play that is no retry, and by a retried run
-    /// that played [`DEVICE_STABLE`].
+    /// that played `DEVICE_STABLE`.
     pub(super) retries: u32,
     /// When the last retry played.
     pub(super) retried: Option<Instant>,
 }
 
 impl Host {
-    /// ADR 0033: with [`AppHostConfig::plays`], switched on and with a
+    /// ADR 0033: with [`AppHostConfig::plays`](crate::host::config::AppHostConfig::plays), switched on and with a
     /// project open, plays it if it does not play yet; a failure (the
     /// project does not load, the device does not start) is the window's
     /// message, and the app stays stopped until the next open, switch-on or

@@ -1,4 +1,4 @@
-//! What passes between a [`Controller`] and its [`Runner`].
+//! What passes between a [`Controller`](crate::realtime::controller::Controller) and its [`Runner`](crate::realtime::runner::Runner).
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -10,7 +10,7 @@ use crate::engine::{ExternalEvent, InputDiscards, ParameterValue, PreparedSwap};
 use crate::error::EngineError;
 use crate::log::{EngineFailure, LogLine};
 
-/// The id of a command sent through the [`Controller`]: 1, 2, 3, … in send
+/// The id of a command sent through the [`Controller`](crate::realtime::controller::Controller): 1, 2, 3, … in send
 /// order. An event's id is also its sequence number.
 pub type CommandId = u64;
 
@@ -46,7 +46,7 @@ pub enum SentCommand {
     Suspend(InstanceAddress),
     /// A resume.
     Resume(InstanceAddress),
-    /// A swap to a plan of this [`ExecutionPlan::version`].
+    /// A swap to a plan of this [`ExecutionPlan::version`](signal_graph::ExecutionPlan::version).
     Swap {
         /// The swapped-in plan's own version.
         plan_version: u64,
@@ -114,30 +114,30 @@ pub struct RunnerStatus {
     /// Returned items held on the audio thread because the return queue was
     /// full. The in-flight limit keeps this at 0.
     pub return_stalls: u64,
-    /// The engine's [`log_overflows`](Engine::log_overflows).
+    /// The engine's [`log_overflows`](crate::Engine::log_overflows).
     pub engine_log_overflows: u64,
-    /// The engine's [`late_results`](Engine::late_results): due results of
+    /// The engine's [`late_results`](crate::Engine::late_results): due results of
     /// latent (GPU-backed) modules that were not in when due (ADR 0019 §3).
     pub late_results: u64,
-    /// The engine's [`delivered_results`](Engine::delivered_results): due
+    /// The engine's [`delivered_results`](crate::Engine::delivered_results): due
     /// results of latent modules delivered (M2.7-4).
     pub delivered_results: u64,
     /// Delivered results whose data was dropped because the boundary-data
     /// queue was full (or there is none): their records say `lost`, as do
     /// those whose data did not fit the engine's block buffer
-    /// ([`Engine::boundary_data_overflows`]).
+    /// ([`Engine::boundary_data_overflows`](crate::engine::Engine::boundary_data_overflows)).
     pub boundary_data_overflows: u64,
-    /// The engine's [`input_overflows`](Engine::input_overflows).
+    /// The engine's [`input_overflows`](crate::Engine::input_overflows).
     pub input_overflows: u64,
-    /// The engine's [`input_discards`](Engine::input_discards).
+    /// The engine's [`input_discards`](crate::Engine::input_discards).
     pub input_discards: InputDiscards,
-    /// The engine's [`failure`](Engine::failure): it stopped, and the runner
+    /// The engine's [`failure`](crate::Engine::failure): it stopped, and the runner
     /// runs no frame from the failed block's first frame on (the frames of
     /// earlier blocks of that callback stand, `docs/semantics.md` §14).
     pub failure: Option<EngineFailure>,
 }
 
-/// What [`Controller::poll`] hands out. Every method has an empty default.
+/// What [`Controller::poll`](crate::realtime::controller::Controller::poll) hands out. Every method has an empty default.
 pub trait ControlSink {
     /// A command's outcome, with the control side's copy of the command.
     fn report(&mut self, _report: &Report, _command: &SentCommand) {}
@@ -151,7 +151,7 @@ pub trait ControlSink {
     fn sleep(&mut self, _members: &InstanceAddress, _asleep: bool) {}
     /// The newest runner status `poll` read (M2.7-4): its cumulative counts
     /// let a recorder tell whether it received every boundary record. Call
-    /// it once more with the stopped [`Runner`]'s own status, whose last
+    /// it once more with the stopped [`Runner`](crate::realtime::runner::Runner)'s own status, whose last
     /// status may not have reached the control thread.
     fn status(&mut self, _status: &RunnerStatus) {}
     /// A latent instance's due block (M2.7-4): its result was delivered (with
@@ -159,7 +159,7 @@ pub trait ControlSink {
     /// fault in [`log`](ControlSink::log)).
     fn boundary(&mut self, _line: BoundaryLine<'_>) {}
     /// A callback that has not returned after
-    /// [`hang_periods`](RealtimeConfig::hang_periods) periods (M2.7-9), once
+    /// [`hang_periods`](crate::RealtimeConfig::hang_periods) periods (M2.7-9), once
     /// per callback: a diagnosis, not part of the run (no session or engine
     /// log records it).
     fn hang(&mut self, _line: HangLine<'_>) {}
@@ -205,7 +205,7 @@ pub struct HangLine<'a> {
     /// The callback, counted from 0.
     pub callback: u64,
     /// How long it has been running since the control thread first saw it
-    /// (at least [`hang_periods`](RealtimeConfig::hang_periods) periods).
+    /// (at least [`hang_periods`](crate::RealtimeConfig::hang_periods) periods).
     pub waited: Duration,
     /// The instances whose primitive call had not returned, one per thread
     /// lane, in lane order (the calling thread first).
@@ -260,7 +260,7 @@ impl HangProbe {
 /// Discards everything.
 impl ControlSink for () {}
 
-/// Why a [`Controller`] refused something, or [`realtime`] a plan.
+/// Why a [`Controller`](crate::realtime::controller::Controller) refused something, or [`realtime`](crate::realtime::realtime) a plan.
 #[derive(Debug)]
 pub enum ControlError {
     /// The engine refused the plan.
@@ -295,7 +295,7 @@ impl std::error::Error for ControlError {}
 /// inputs) as the plan the run started with ([`ControlError::Sink`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SinksChanged {
-    /// The sinks the run started with, in instance order ([`InstanceId`]).
+    /// The sinks the run started with, in instance order ([`InstanceId`](crate::log::InstanceId)).
     pub before: Vec<(InstanceAddress, SinkKind, usize)>,
     /// The swapped-in plan's sinks.
     pub after: Vec<(InstanceAddress, SinkKind, usize)>,

@@ -244,7 +244,7 @@ pub enum ReloadError {
 }
 
 /// What `--watch` (and Signal.app) does when a project folder changed: loads
-/// `dir` and sends the edit from `current` to it ([`send_edit`]). On success
+/// `dir` and sends the edit from `current` to it ([`send_edit`](crate::live::edits::send_edit)). On success
 /// `current` is the new project; on an error nothing changed and the last
 /// good version keeps playing.
 pub fn reload(
@@ -258,7 +258,7 @@ pub fn reload(
 }
 
 /// [`reload`], with the Controller's polls during the edit also handed to
-/// `observer` ([`send_edit_observed`]).
+/// `observer` ([`send_edit_observed`](crate::live::edits::send_edit_observed)).
 pub fn reload_observed(
     controller: &mut Controller,
     live: &mut LiveRecorder,

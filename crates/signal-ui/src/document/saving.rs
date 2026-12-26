@@ -29,7 +29,7 @@ pub(super) fn differs(working: &Path, saved: &[u8]) -> bool {
     archive::document_packs_to(working, saved).map_or(true, |same| !same)
 }
 
-/// A save's ticket: its result is told by it ([`Document::take_saved`]).
+/// A save's ticket: its result is told by it ([`Document::take_saved`](crate::document::Document::take_saved)).
 pub type Ticket = u64;
 
 /// A finished save's result: the file it wrote, or why it did not.
@@ -47,7 +47,7 @@ pub(super) struct Asked {
     pub(super) ticket: Ticket,
     pub(super) file: Option<PathBuf>,
     /// Whether a later Save to the same file may share it: one asked
-    /// through [`Document::start_save`], whose result is told.
+    /// through [`Document::start_save`](crate::document::Document::start_save), whose result is told.
     pub(super) shared: bool,
 }
 
@@ -124,7 +124,7 @@ fn conflict(file: &Path, expect: &str) -> Result<(), String> {
 /// listing and its read, as an editor that deletes and creates again does)
 /// or does not check is tried again; when none checks, the last one made is
 /// returned unsettled, and the save keeps the folder *edited*
-/// ([`Document::refresh`] then compares it with what was written); when
+/// ([`Document::refresh`](crate::document::Document::refresh) then compares it with what was written); when
 /// none was made, the last error.
 pub(super) fn settle<E>(
     mut pack: impl FnMut() -> Result<Vec<u8>, E>,

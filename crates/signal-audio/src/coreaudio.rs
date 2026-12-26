@@ -2,7 +2,7 @@
 //! stream (metering only), and the real-time workers' lifecycle around the
 //! output stream (ADR 0019 §4). The only code that calls cpal; everything it
 //! decides is in [`choose_output`], [`plan_join`] (ADR 0036: what of a device
-//! may be changed), [`OutputCallback`], [`InputCallback`], [`CallbackStats`]
+//! may be changed), [`OutputCallback`], [`InputCallback`](crate::input::InputCallback), [`CallbackStats`]
 //! and [`Scheduling`].
 
 use cpal::traits::DeviceTrait;

@@ -55,9 +55,9 @@ impl std::error::Error for EditError {}
 /// (`docs/semantics.md` §12, "Removal"). The Controller is polled first, so
 /// the default frame is current. Nothing is sent when the new project cannot
 /// replace the old one, when its swap cannot be prepared
-/// ([`Controller::prepare_swap`]), or when the Controller cannot take every
+/// ([`Controller::prepare_swap`](signal_engine::Controller::prepare_swap)), or when the Controller cannot take every
 /// command of the edit, and the resumes that would undo its suspends, now
-/// ([`Controller::available`]).
+/// ([`Controller::available`](signal_engine::Controller::available)).
 pub fn send_edit(
     controller: &mut Controller,
     live: &mut LiveRecorder,
@@ -272,7 +272,7 @@ pub fn check_edit(
 /// *s* + *F* + 1, so the old content fades out to +0.0, the new one fades in,
 /// and no state carries over, even between instances whose address and type
 /// the two contents share. Both swaps are prepared before anything is sent
-/// ([`Controller::prepare_swap_after`]), and the Controller must take every
+/// ([`Controller::prepare_swap_after`](signal_engine::Controller::prepare_swap_after)), and the Controller must take every
 /// command of both.
 pub fn send_edit_observed(
     controller: &mut Controller,

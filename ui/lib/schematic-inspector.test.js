@@ -135,7 +135,8 @@ test('a project that stops loading: its diagnostics, the drawing marked stale', 
 // only the diagnostics box is hidden until it has something to say.
 test('the stale drawing is dimmed, not hidden, by the schematic’s styles', () => {
   const source = readFileSync(new URL('../controls/schematic.js', import.meta.url), 'utf8');
-  const css = source.slice(source.indexOf('const CSS = `'), source.indexOf('${ENTRY_CSS}'));
+  const styles = readFileSync(new URL('../controls/schematic/css.js', import.meta.url), 'utf8');
+  const css = styles.slice(styles.indexOf('const CSS = `'), styles.indexOf('${ENTRY_CSS}'));
   const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim(), body }));
   const onStale = rules.filter((r) => r.selector.split(',').some((s) => /(^|[\s>])(svg)?\.stale\b/.test(s.trim())));
   assert.deepEqual(onStale.map((r) => r.selector), ['svg.stale'], 'only one rule matches the stale SVG');
