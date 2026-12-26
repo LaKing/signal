@@ -464,3 +464,60 @@ fn a_save_never_writes_over_a_file_changed_elsewhere() {
     }
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// Edits kept at exit, or left by a crash, come back with the next open of
+/// the file; never those another Signal has open, nor those made on another
+/// version of the file.
+#[test]
+fn kept_edits_come_back() {
+    let base = base("kept");
+    let root = base.join("Open");
+    let pulse = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../projects/pulse");
+    let file = base.join("pulse.signal");
+    archive::write_atomic(&file, &archive::pack(&pulse).unwrap()).unwrap();
+    let folders = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .count()
+    };
+
+    // Open elsewhere: left alone.
+    let mut first = Document::open(&file, &root).unwrap();
+    let working = first.working().to_owned();
+    hidden_edit(&working);
+    let (second, message) = Document::open_kept(&file, &root).unwrap();
+    assert_ne!(second.working(), working);
+    assert_eq!(message, None);
+    second.close(true);
+
+    // Kept: taken up again, edited, and saved from there.
+    assert!(first.check());
+    assert_eq!(first.close(false), Some(working.clone()));
+    let (mut back, message) = Document::open_kept(&file, &root).unwrap();
+    assert_eq!(back.working(), working);
+    assert!(back.edited() && back.check());
+    assert!(message.unwrap().contains("are back"));
+    back.save().unwrap();
+    assert!(!back.check());
+    assert!(saved_toml(&file).contains("gain = 0.44"));
+
+    // A crash after the save (nothing let go, nothing edited): cleaned up.
+    drop(back);
+    let (clean, message) = Document::open_kept(&file, &root).unwrap();
+    assert!(!clean.edited());
+    assert_eq!((message, folders()), (None, 1));
+
+    // Edits made on a version the file no longer holds: named, not opened.
+    let old = clean.working().to_owned();
+    hidden_edit_of(&old, "gain = 0.44", "gain = 0.55");
+    drop(clean);
+    archive::write_atomic(&file, &archive::pack(&pulse).unwrap()).unwrap();
+    let (fresh, message) = Document::open_kept(&file, &root).unwrap();
+    assert_ne!(fresh.working(), old);
+    assert!(message.unwrap().contains(&old.display().to_string()));
+    fresh.close(true);
+    assert!(old.is_dir(), "kept");
+    fs::remove_dir_all(&base).unwrap();
+}

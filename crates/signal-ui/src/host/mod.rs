@@ -646,6 +646,13 @@ impl Host {
         }
     }
 
+    /// Test hooks: where `.signal` files are unpacked from now on (another
+    /// Signal's folder, as the next start finds it).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_open_root(&mut self, root: PathBuf) {
+        self.opening.open_root = root;
+    }
+
     /// Test hooks: how long a connection accepted from now on has for its
     /// handshake and `hello` with the token (5 s by default).
     #[cfg(feature = "test-hooks")]

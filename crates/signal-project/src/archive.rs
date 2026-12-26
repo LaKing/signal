@@ -41,6 +41,11 @@ const REGULAR: u32 = 0o100_000;
 const DIRECTORY: u32 = 0o040_000;
 const SYMLINK: u32 = 0o120_000;
 
+/// The file Finder keeps a folder's custom icon in: hidden in Finder, never
+/// a project's, and its name (a control character) is one no archive may
+/// hold.
+const FINDER_ICON: &str = "Icon\r";
+
 /// An archive file larger than the unpacked bound by more than this is
 /// refused before it is read.
 const ARCHIVE_SLACK: u64 = 64 << 20;
@@ -78,6 +83,8 @@ pub enum ArchiveError {
     /// §13), which [`pack`] cannot hold ([`pack_embedded`] embeds them), or
     /// an embedded one's own outside includes: their paths as written.
     Includes(Vec<String>),
+    /// Projects it includes that are not where it says: nothing to embed.
+    Missing(Vec<String>),
     /// The bytes are not a zip archive (or one this reader cannot read).
     NotAnArchive(String),
     /// More entries than [`Limits::entries`].
@@ -117,6 +124,11 @@ impl fmt::Display for ArchiveError {
             ArchiveError::Includes(paths) => write!(
                 f,
                 "the project includes projects from outside its folder ({}): pack it with --embed (ADR 0035 §13), or keep it as a folder",
+                paths.join(", ")
+            ),
+            ArchiveError::Missing(paths) => write!(
+                f,
+                "it links projects that are not there ({}): put them back, or load others into their slots",
                 paths.join(", ")
             ),
             ArchiveError::NotAnArchive(reason) => write!(f, "not a .signal archive: {reason}"),
@@ -187,7 +199,7 @@ fn project_files(dir: &Path) -> Result<BTreeMap<String, PathBuf>, ArchiveError> 
                 return Err(ArchiveError::NotUtf8(path));
             };
             // Hidden files and folders (.DS_Store, .git) are never read.
-            if name.starts_with('.') {
+            if name.starts_with('.') || name == FINDER_ICON {
                 continue;
             }
             let relative = format!("{prefix}{name}");
@@ -408,7 +420,7 @@ pub fn pack_staged(
     } else {
         plain_entries(dir)?
     };
-    check_limits(&entries)?;
+    check_entries(&entries)?;
     let staged = crate::transaction::stage_with(file, |out: &mut fs::File| {
         write_zip(&entries, id, io::BufWriter::new(out))
             .and_then(|w| {
@@ -647,8 +659,11 @@ fn content_len(content: &Content) -> Result<u64, ArchiveError> {
     }
 }
 
-/// [`Limits::DEFAULT`] checked on the entries' sizes, before any is read.
-fn check_limits(entries: &[(String, Content)]) -> Result<(), ArchiveError> {
+/// What [`unpack`] refuses, refused before anything is written: a name
+/// [`check_name`] refuses, two names alike but for case, more than
+/// [`Limits::DEFAULT`] (the entries' sizes, before any is read). So a save
+/// never replaces a file with an archive that does not open.
+fn check_entries(entries: &[(String, Content)]) -> Result<(), ArchiveError> {
     let limits = Limits::DEFAULT;
     if entries.len() > limits.entries {
         return Err(ArchiveError::TooManyEntries {
@@ -657,7 +672,12 @@ fn check_limits(entries: &[(String, Content)]) -> Result<(), ArchiveError> {
         });
     }
     let mut total = 0u64;
-    for (_, content) in entries {
+    let mut seen = BTreeSet::new();
+    for (name, content) in entries {
+        check_name(name)?;
+        if !seen.insert(name.to_lowercase()) {
+            return Err(ArchiveError::Duplicate(name.clone()));
+        }
         total = total.saturating_add(content_len(content)?);
         if total > limits.bytes {
             return Err(ArchiveError::TooLarge { max: limits.bytes });
@@ -666,9 +686,49 @@ fn check_limits(entries: &[(String, Content)]) -> Result<(), ArchiveError> {
     Ok(())
 }
 
+/// The entries of a `.signal` document's folder: [`pack`]'s, or, when it
+/// includes projects from outside, [`pack_embedded`]'s (a document is one
+/// file, so what it links is copied into it when it is saved).
+fn document_entries(dir: &Path) -> Result<Vec<(String, Content)>, ArchiveError> {
+    match plain_entries(dir) {
+        Err(ArchiveError::Includes(_)) => {
+            // One that is not there cannot be embedded: named, not left out.
+            let root = fs::canonicalize(dir).map_err(io_error(dir))?;
+            let missing: Vec<String> = inside_folders(dir, &root)
+                .iter()
+                .filter_map(|folder| Some((folder, crate::read_sources(folder).ok()?)))
+                .flat_map(|(folder, sources)| {
+                    crate::include::included_paths(&sources)
+                        .into_iter()
+                        .filter(|written| !folder.join(written).exists())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if missing.is_empty() {
+                embedded_entries(dir)
+            } else {
+                Err(ArchiveError::Missing(missing))
+            }
+        }
+        entries => entries,
+    }
+}
+
+/// A `.signal` document's folder as the archive a Save writes: [`pack`]'s,
+/// with the projects it links from outside embedded ([`pack_embedded`]).
+pub fn pack_document(dir: &Path, id: Option<&str>) -> Result<Vec<u8>, ArchiveError> {
+    in_memory(&document_entries(dir)?, id)
+}
+
+/// [`packs_to`] for a document: whether `dir` saves ([`pack_document`]) to
+/// `packed`.
+pub fn document_packs_to(dir: &Path, packed: &[u8]) -> Result<bool, ArchiveError> {
+    holds(&document_entries(dir)?, packed)
+}
+
 /// The archive of `entries` as bytes.
 fn in_memory(entries: &[(String, Content)], id: Option<&str>) -> Result<Vec<u8>, ArchiveError> {
-    check_limits(entries)?;
+    check_entries(entries)?;
     Ok(write_zip(entries, id, Cursor::new(Vec::new()))?.into_inner())
 }
 
@@ -730,23 +790,39 @@ pub fn packs_to(dir: &Path, packed: &[u8]) -> Result<bool, ArchiveError> {
     let mut files = project_files(dir)?;
     let root = fs::canonicalize(dir).map_err(io_error(dir))?;
     files.extend(inside_includes(dir, &root)?);
+    let entries: Vec<_> = files
+        .into_iter()
+        .map(|(name, path)| (name, Content::File(path)))
+        .collect();
+    holds(&entries, packed)
+}
+
+/// Whether the archive `packed` holds exactly `entries`.
+fn holds(entries: &[(String, Content)], packed: &[u8]) -> Result<bool, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(packed)).map_err(zip_error)?;
-    if archive.len() != files.len() {
+    if archive.len() != entries.len() {
         return Ok(false);
     }
     // As many entries as files, each file found by its name: the same names.
-    for (name, path) in &files {
+    for (name, content) in entries {
         let mut entry = match archive.by_name(name) {
             Ok(entry) => entry,
             Err(zip::result::ZipError::FileNotFound) => return Ok(false),
             Err(error) => return Err(zip_error(error)),
         };
-        let file = fs::File::open(path).map_err(io_error(path))?;
-        let length = file.metadata().map_err(io_error(path))?.len();
-        if entry.size() != length {
+        if entry.size() != content_len(content)? {
             return Ok(false);
         }
-        if !same_bytes(&mut entry, file).map_err(io_error(path))? {
+        let same = match content {
+            Content::File(path) => {
+                let file = fs::File::open(path).map_err(io_error(path))?;
+                same_bytes(&mut entry, file).map_err(io_error(path))?
+            }
+            Content::Bytes(bytes) => {
+                same_bytes(&mut entry, bytes.as_slice()).map_err(io_error(Path::new(name)))?
+            }
+        };
+        if !same {
             return Ok(false);
         }
     }
@@ -1007,7 +1083,7 @@ pub fn unpacked_include(file: &Path) -> Result<PathBuf, ArchiveError> {
         "signal-include-{:016x}",
         signal_core::fnv1a64(&bytes)
     ));
-    if at.join(PROJECT_FILE).is_file() {
+    if unpacked_whole(&bytes, &at) {
         return Ok(at);
     }
     let fresh = unique_folder(&parent, "signal-include-new")?;
@@ -1024,14 +1100,37 @@ pub fn unpacked_include(file: &Path) -> Result<PathBuf, ArchiveError> {
         let _ = fs::remove_dir_all(&fresh);
         return Err(error);
     }
-    // Another host may have unpacked the same bytes meanwhile: keep its.
-    if fs::rename(&fresh, &at).is_err() {
-        let _ = fs::remove_dir_all(&fresh);
-        if !at.join(PROJECT_FILE).is_file() {
-            return Err(io_error(&at)(io::Error::other("could not unpack here")));
+    // Another host may have unpacked the same bytes meanwhile: keep its. One
+    // the system's cleaner took files from is replaced.
+    if fs::rename(&fresh, &at).is_err() && !unpacked_whole(&bytes, &at) {
+        let _ = fs::remove_dir_all(&at);
+        if let Err(error) = fs::rename(&fresh, &at) {
+            let _ = fs::remove_dir_all(&fresh);
+            if !unpacked_whole(&bytes, &at) {
+                return Err(io_error(&at)(error));
+            }
         }
     }
+    let _ = fs::remove_dir_all(&fresh);
     Ok(at)
+}
+
+/// Whether the folder `at` holds every file of the archive `bytes`, each as
+/// long as its entry: the temporary folder's cleaner removes files one by
+/// one, by age.
+fn unpacked_whole(bytes: &[u8], at: &Path) -> bool {
+    let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    at.join(PROJECT_FILE).is_file()
+        && (0..archive.len()).all(|index| {
+            archive.by_index_raw(index).is_ok_and(|entry| {
+                entry.is_dir()
+                    || check_name(entry.name()).is_ok()
+                        && fs::metadata(at.join(entry.name()))
+                            .is_ok_and(|meta| meta.len() == entry.size())
+            })
+        })
 }
 
 /// A `.signal` file unpacked into a temporary folder for one run (`signal

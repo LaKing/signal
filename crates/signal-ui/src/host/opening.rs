@@ -361,8 +361,17 @@ impl Host {
         // The new project is unpacked before anything stops: a refused one
         // changes nothing.
         // A folder named `*.signal` is a folder.
+        let mut kept = None;
         let prepared = if archive::is_project_file(path) && !path.is_dir() {
-            Some(Document::open(path, &self.opening.open_root).map_err(|m| fail("archive", m))?)
+            let root = &self.opening.open_root;
+            let opened = match opening {
+                Why::Another => Document::open_kept(path, root),
+                // The file as saved, whatever edits there are.
+                Why::Revert => Document::open(path, root).map(|document| (document, None)),
+            };
+            let (document, message) = opened.map_err(|m| fail("archive", m))?;
+            kept = message;
+            Some(document)
         } else {
             None
         };
@@ -408,6 +417,12 @@ impl Host {
                     "{n} unsaved edits were discarded by Revert to Saved"
                 )),
             };
+            if let Some(kept) = kept {
+                mode.message = Some(match mode.message.take() {
+                    Some(before) => format!("{before}; {kept}"),
+                    None => kept,
+                });
+            }
         }
         let diagnostics = self
             .app
@@ -492,10 +507,13 @@ impl Host {
     /// App mode, at start: opens `path`, a folder or a `.signal` file.
     pub(super) fn open_path(&mut self, path: &Path) -> Result<(), String> {
         if archive::is_project_file(path) && !path.is_dir() {
-            let document = Document::open(path, &self.opening.open_root)?;
+            let (document, kept) = Document::open_kept(path, &self.opening.open_root)?;
             let dir = document.working().to_owned();
             self.opening.document = Some(document);
             self.open(&dir);
+            if let (Some(mode), Some(kept)) = (self.app.as_mut(), kept) {
+                mode.message = Some(kept);
+            }
         } else {
             self.open(&folder_of(path));
         }

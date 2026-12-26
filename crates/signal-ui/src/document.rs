@@ -5,7 +5,10 @@
 //! *edited* while that folder packs to other bytes than the file held when
 //! it was opened or last saved. Save writes the archive back atomically;
 //! closing removes the working folder, unless it is edited and the edits
-//! were not let go, so edits are never lost silently. Control-thread code;
+//! were not let go, so edits are never lost silently: the next open of the
+//! same file takes them up again ([`Document::open_kept`]). A project linked
+//! from outside is copied into the file when it is saved
+//! ([`archive::pack_document`]). Control-thread code;
 //! the display's content comparisons run on a thread of their own, one at
 //! a time, and a result counts only if nothing changed since it started.
 //! Saves too (audit: a 64 MiB asset held the control thread 728 ms): each
@@ -101,9 +104,9 @@ struct Job {
 /// Whether the working folder differs from `saved`, the archive it was
 /// packed to when opened or saved; a folder that no longer packs
 /// (project.toml gone) differs. Nothing is compressed
-/// ([`archive::packs_to`]).
+/// ([`archive::document_packs_to`]).
 fn differs(working: &Path, saved: &[u8]) -> bool {
-    archive::packs_to(working, saved).map_or(true, |same| !same)
+    archive::document_packs_to(working, saved).map_or(true, |same| !same)
 }
 
 /// A save's ticket: its result is told by it ([`Document::take_saved`]).
@@ -162,15 +165,17 @@ fn pack_and_write(
 ) -> Packed {
     let failed = |e: ArchiveError| format!("{} was not saved: {e}", file.display());
     let (bytes, settled) = settle(
-        || archive::pack_identified(working, Some(id)),
-        |bytes| archive::packs_to(working, bytes).is_ok_and(|same| same),
+        || archive::pack_document(working, Some(id)),
+        |bytes| archive::document_packs_to(working, bytes).is_ok_and(|same| same),
     )
     .map_err(failed)?;
     held(hold);
     if let Some(expect) = expect {
         conflict(file, expect)?;
     }
-    archive::write_atomic(file, &bytes).map_err(failed)?;
+    // Through a link, the file it names (the link stays one).
+    let target = fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
+    archive::write_atomic(&target, &bytes).map_err(failed)?;
     Ok((bytes, settled))
 }
 
@@ -278,9 +283,85 @@ impl Hold {
     }
 }
 
+/// What a working folder belongs to, written beside it (`<folder>.json`)
+/// when it is made and after every save, removed with it: how the next open
+/// of the file finds edits that were kept, or left by a crash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Record {
+    /// The `.signal` file, its links resolved.
+    file: PathBuf,
+    /// The SHA-256 of the file's bytes these edits were made on.
+    on_disk: String,
+}
+
+/// `<working><suffix>`, beside the working folder.
+fn beside(working: &Path, suffix: &str) -> PathBuf {
+    let mut name = working.file_name().unwrap_or_default().to_owned();
+    name.push(suffix);
+    working.with_file_name(name)
+}
+
+/// The record of the working folder `working`.
+fn record_path(working: &Path) -> PathBuf {
+    beside(working, ".json")
+}
+
+/// The file locked while the working folder is in use ([`hold_folder`]).
+fn held_path(working: &Path) -> PathBuf {
+    beside(working, ".open")
+}
+
+fn resolved(file: &Path) -> PathBuf {
+    fs::canonicalize(file).unwrap_or_else(|_| file.to_owned())
+}
+
+impl Record {
+    fn read(path: &Path) -> Option<Record> {
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Some(Record {
+            file: PathBuf::from(value.get("file")?.as_str()?),
+            on_disk: value.get("sha256")?.as_str()?.to_owned(),
+        })
+    }
+
+    /// Best effort: without it the folder is still kept, only not found
+    /// again by itself.
+    fn write(&self, working: &Path) {
+        let text = serde_json::json!({
+            "file": self.file.to_string_lossy(),
+            "sha256": self.on_disk,
+        });
+        let _ = archive::write_atomic(&record_path(working), text.to_string().as_bytes());
+    }
+}
+
+/// Holds a working folder as in use, until dropped or the process ends
+/// however it ends: a lock on a file beside it (the folder's own is the
+/// project's writer lock, ADR 0040). Kept edits are never taken from a
+/// Signal that still has them open. `None` when another holds it.
+fn hold_folder(working: &Path) -> Option<fs::File> {
+    let held = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(held_path(working))
+        .ok()?;
+    held.try_lock().ok()?;
+    Some(held)
+}
+
+/// Removes a working folder and its record.
+fn remove_working(working: &Path) {
+    let _ = fs::remove_dir_all(working);
+    let _ = fs::remove_file(record_path(working));
+    let _ = fs::remove_file(held_path(working));
+}
+
 /// An opened `.signal` file and its working folder.
 #[derive(Debug)]
 pub struct Document {
+    /// The working folder's lock ([`hold_folder`]).
+    _held: Option<fs::File>,
     file: PathBuf,
     working: PathBuf,
     /// The project's id (ADR 0038 §6, amendment of 2026-11-01): the one the
@@ -343,10 +424,86 @@ impl Document {
                 return Err(reason(file)(error));
             }
         };
-        Ok(Document {
-            id: archive::project_id(&bytes).ok().flatten(),
+        let held = hold_folder(&working);
+        let document = Document::over(file, working, &bytes, saved, held);
+        document.record();
+        Ok(document)
+    }
+
+    /// Opens `file` as [`open`](Document::open), or takes up again the
+    /// newest edits of it that were kept, or left by a crash, and were made
+    /// on the bytes the file holds now: its working folder as it was, still
+    /// edited (Revert to Saved gives the file back). The message says so,
+    /// and names edits made on another version of the file, which stay
+    /// where they are. A folder left with no edits is removed.
+    pub fn open_kept(file: &Path, root: &Path) -> Result<(Document, Option<String>), String> {
+        let bytes = archive::read_archive(file).map_err(reason(file))?;
+        let sha256 = sha256_hex(&bytes);
+        let name = project_name(file);
+        let mut others = None;
+        for (at, working, record) in kept_folders(&resolved(file), root) {
+            let Some(held) = hold_folder(&working) else {
+                continue;
+            };
+            if record.on_disk != sha256 {
+                others.get_or_insert(working);
+                continue;
+            }
+            match archive::document_packs_to(&working, &bytes) {
+                Ok(true) => remove_working(&working),
+                Ok(false) => {
+                    let mut document =
+                        Document::over(file, working, &bytes, bytes.clone(), Some(held));
+                    document.edited = true;
+                    let when = at.elapsed().map(ago).unwrap_or_default();
+                    return Ok((
+                        document,
+                        Some(format!(
+                            "the unsaved edits of {name}{when} are back: Save keeps them, Revert to Saved returns to the file"
+                        )),
+                    ));
+                }
+                // Half written, or its links gone: not opened in place of a
+                // file that opens.
+                Err(_) => {
+                    others.get_or_insert(working);
+                }
+            }
+        }
+        let document = Document::open(file, root)?;
+        Ok((
+            document,
+            others.map(|folder| {
+                format!(
+                    "unsaved edits of an earlier version of {name} are kept in {}",
+                    folder.display()
+                )
+            }),
+        ))
+    }
+
+    /// Writes the working folder's [`Record`].
+    fn record(&self) {
+        Record {
+            file: resolved(&self.file),
+            on_disk: self.on_disk.clone(),
+        }
+        .write(&self.working);
+    }
+
+    /// The document of `file`, holding `bytes`, over the folder `working`.
+    fn over(
+        file: &Path,
+        working: PathBuf,
+        bytes: &[u8],
+        saved: Vec<u8>,
+        held: Option<fs::File>,
+    ) -> Document {
+        Document {
+            _held: held,
+            id: archive::project_id(bytes).ok().flatten(),
             file: file.to_owned(),
-            on_disk: sha256_hex(&bytes),
+            on_disk: sha256_hex(bytes),
             look: look(&working),
             working,
             saved: Arc::new(saved),
@@ -365,7 +522,7 @@ impl Document {
             save_hold: no_hold(),
             #[cfg(feature = "test-hooks")]
             hold: Arc::default(),
-        })
+        }
     }
 
     /// The `.signal` file.
@@ -684,6 +841,7 @@ impl Document {
                 self.id = Some(job.id.clone());
                 self.on_disk = sha256_hex(&bytes);
                 self.saved = Arc::new(bytes);
+                self.record();
                 // A comparison still running compared with the old content.
                 self.version += 1;
                 self.looked = Some(Instant::now());
@@ -793,9 +951,43 @@ impl Document {
         if !discard && self.check() {
             return Some(self.working);
         }
-        let _ = fs::remove_dir_all(&self.working);
+        remove_working(&self.working);
         None
     }
+}
+
+/// The working folders under `root` recorded as `file`'s, newest change
+/// first, with when that was.
+fn kept_folders(file: &Path, root: &Path) -> Vec<(SystemTime, PathBuf, Record)> {
+    let mut found: Vec<_> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter_map(|working| {
+            let record = Record::read(&record_path(&working))?;
+            if record.file != file {
+                return None;
+            }
+            let changed = look(&working).into_iter().filter_map(|(_, _, at)| at).max();
+            Some((changed.unwrap_or(SystemTime::UNIX_EPOCH), working, record))
+        })
+        .collect();
+    found.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    found
+}
+
+/// How long ago, for a message: " from 5 minutes ago".
+fn ago(elapsed: Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
+    let (n, unit) = match minutes {
+        0 => return " from a moment ago".to_owned(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!(" from {n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]

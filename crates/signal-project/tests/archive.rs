@@ -566,3 +566,62 @@ fn a_temporary_project_goes_with_its_run() {
     drop(temp);
     assert!(!dir.exists());
 }
+
+/// What `unpack` refuses, `pack` refuses first (the audit of 2026-12-15: a
+/// Save replaced a good file with one that did not open); Finder's folder
+/// icon is no project's file.
+#[test]
+fn what_packs_unpacks() {
+    let base = base("names");
+    let dir = base.join("kick");
+    copy_tree(&projects().join("kick"), &dir);
+    fs::create_dir_all(dir.join("ui")).unwrap();
+    let clean = pack(&dir).unwrap();
+    fs::write(dir.join("ui/Icon\r"), "icon").unwrap();
+    let packed = pack(&dir).unwrap();
+    assert_eq!(packed, clean);
+    assert!(packs_to(&dir, &packed).unwrap());
+    unpack(&packed, &base.join("out")).unwrap();
+    for bad in ["ui/a\\b.png", "ui/a\nb.png"] {
+        fs::write(dir.join(bad), "x").unwrap();
+        assert!(
+            matches!(pack(&dir), Err(ArchiveError::UnsafePath(name)) if name == bad),
+            "{bad:?}"
+        );
+        fs::remove_file(dir.join(bad)).unwrap();
+    }
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// A document's folder that links a project from outside saves with a copy
+/// of it, says when it would save to the same, and names a link that leads
+/// nowhere.
+#[test]
+fn a_document_saves_what_it_links() {
+    use signal_project::archive::{document_packs_to, pack_document};
+    let base = base("document-links");
+    let kick = base.join("kick");
+    copy_tree(&projects().join("kick"), &kick);
+    let host = base.join("host");
+    fs::create_dir_all(&host).unwrap();
+    fs::write(
+        host.join("project.toml"),
+        "schema_version = 1\n\n[project]\nname = \"host\"\nsample_rate = 96000\nseed = 1\n\n[instances]\ndeck = { project = \"../kick\" }\n",
+    )
+    .unwrap();
+    assert!(matches!(pack(&host), Err(ArchiveError::Includes(_))));
+    let packed = pack_document(&host, None).unwrap();
+    assert!(document_packs_to(&host, &packed).unwrap());
+    let out = base.join("elsewhere/out");
+    unpack(&packed, &out).unwrap();
+    assert!(out.join("includes/deck/project.toml").is_file());
+    let again = pack(&out).unwrap();
+    assert_eq!(again, packed, "reopened, it is a plain project");
+    fs::write(kick.join("project.toml"), "# changed\n").unwrap();
+    assert!(!document_packs_to(&host, &packed).unwrap());
+    fs::remove_dir_all(&kick).unwrap();
+    assert!(
+        matches!(pack_document(&host, None), Err(ArchiveError::Missing(paths)) if paths == ["../kick"])
+    );
+    fs::remove_dir_all(&base).unwrap();
+}

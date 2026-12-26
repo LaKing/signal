@@ -2255,6 +2255,55 @@ fn save_as_writes_the_file_and_leaves_the_folder(transport: Transport) {
     rig.finish();
 }
 
+/// A project linked into a `.signal` project from its file's folder: it is
+/// offered from there, and Save writes a file that holds it (the audit of
+/// 2026-12-15: neither Save nor Save As could).
+#[test]
+fn a_document_that_links_a_project_saves_it() {
+    let mut rig = app_rig("signal-links", Transport::Local, None);
+    let file = packed(&rig, "tone");
+    let beside = file.with_file_name("bass");
+    fs::create_dir_all(&beside).unwrap();
+    fs::copy(rig.dir.join("project.toml"), beside.join("project.toml")).unwrap();
+    let (mut ws, _) = rig.client();
+    let opened = rig.request(
+        &mut ws,
+        1,
+        json!({"type": "project.open", "path": file.display().to_string()}),
+        "project",
+    );
+    let working = PathBuf::from(opened["dir"].as_str().unwrap());
+    let listed = rig.request(
+        &mut ws,
+        2,
+        json!({"type": "slot.projects"}),
+        "slot.projects",
+    );
+    let load = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["load"].as_str())
+        .find(|load| load.ends_with("/bass"))
+        .expect("the file's neighbour is offered")
+        .to_owned();
+    let toml = working.join("project.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    let linked = text.replacen(
+        "[instances]\n",
+        &format!("[instances]\nbass = {{ slot = {{}}, load = \"{load}\" }}\n"),
+        1,
+    );
+    assert_ne!(text, linked);
+    fs::write(&toml, linked).unwrap();
+    rig.host().save_document().unwrap();
+    assert!(!rig.host().project_status().unwrap().edited);
+    let out = file.with_file_name("out");
+    archive::unpack(&fs::read(&file).unwrap(), &out).unwrap();
+    assert!(out.join("includes/bass/project.toml").is_file());
+    rig.finish();
+}
+
 /// AC15, AC20: closing removes the working folder unless it is edited and
 /// the edits were not let go (an unanswered prompt): then it is kept.
 fn closing_keeps_an_edited_working_folder(transport: Transport) {
@@ -2283,6 +2332,17 @@ fn closing_keeps_an_edited_working_folder(transport: Transport) {
                 gain_in(&working).contains("gain = 0.25"),
                 "the edits are there"
             );
+            // The next Signal opens the file with them.
+            let mut next = app_rig("signal-close-next", transport, None);
+            let root = working.parent().unwrap().to_owned();
+            next.host().set_open_root(root);
+            next.host().open_project(&file, Edits::Ask).unwrap();
+            let status = next.host().project_status().unwrap();
+            assert_eq!(
+                (status.dir.as_path(), status.edited),
+                (working.as_path(), true)
+            );
+            next.finish();
         }
         rig.finish();
     }

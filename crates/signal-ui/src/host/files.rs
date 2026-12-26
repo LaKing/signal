@@ -480,8 +480,21 @@ impl Host {
             found
         };
         let mut candidates = folders(&self.opening.dir, "./");
-        if let Some(parent) = own.parent() {
-            candidates.extend(folders(parent, "../"));
+        match &self.opening.document {
+            // A document's neighbours are its file's, not its working
+            // folder's (other documents'); a Save copies in what it links.
+            Some(document) => {
+                let beside = document.file().parent().map(|p| folders(p, ""));
+                candidates.extend(beside.into_iter().flatten().filter_map(|(_, path)| {
+                    let to = fs::canonicalize(&path).ok()?;
+                    Some((crate::stacks::relative_folder(&own, &to)?, path))
+                }));
+            }
+            None => {
+                if let Some(parent) = own.parent() {
+                    candidates.extend(folders(parent, "../"));
+                }
+            }
         }
         let projects: Vec<Value> = candidates
             .into_iter()
