@@ -22,6 +22,21 @@ const MIN_PERIOD: f64 = 8.0;
 const STAGES: usize = 4;
 /// The largest magnitude of the dispersion allpasses' coefficient.
 const DISPERSION_MAX: f64 = 0.75;
+/// Up to this magnitude (24 dB over full scale) the loop is exactly the
+/// formula; above it `y` saturates towards twice it ([`saturate`]).
+const LOUD: f64 = 16.0;
+
+/// `y`, saturated above [`LOUD`]: `±(L + L·e/(L + e))`, `e = |y| − L`, so
+/// below `2·L` and with slope 1 at `L`.
+fn saturate(y: f64) -> f64 {
+    let over = y.abs() - LOUD;
+    if over > 0.0 {
+        (LOUD + LOUD * over / (LOUD + over)).copysign(y)
+    } else {
+        y
+    }
+}
+
 /// Frames of the loop that are not the delay line or the dispersion: the loss
 /// filter's 1 and the least delay line plus tuning allpass, 1 + ½.
 const FIXED_DELAY: f64 = 2.5;
@@ -163,6 +178,14 @@ const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
 /// (gain ≤ 1 at every frequency, the allpasses have gain 1), and a DC
 /// offset falls at least half as fast as the fundamental. At high notes
 /// with long decays the limit can make `brightness` act less.
+///
+/// **Modulation.** That holds for constant coefficients. Moving `freq` or
+/// `stiffness` at audio rate feeds the loop: `N` jumps, and the allpasses'
+/// states belong to the coefficients before. A long decay does not take it
+/// out again, so the string would grow without end. Above |y| = 16 (24 dB
+/// over full scale; no string struck or bowed near full scale gets there)
+/// `y` saturates, `±(16 + 16·e/(16 + e))` with `e = |y| − 16`: such a string
+/// stays below 32, loud, and rings out once the modulation stops.
 ///
 /// **Pluck.** A pluck on frame `n₀` reads `position` (u₀) and the period
 /// `K = round_half_up(sr/f)` (frames, at least 8) and adds, over the next `K`
@@ -345,7 +368,7 @@ impl DirectPrimitive for StringModel {
             let t = self.tuning * w + self.tune_state;
             self.tune_state = flush(w - self.tuning * t);
 
-            let y = flush(t + at(x, n, 0.0) + self.pluck());
+            let y = flush(saturate(t + at(x, n, 0.0) + self.pluck()));
             self.newest = (self.newest + 1) % len;
             if let Some(slot) = self.line.get_mut(self.newest) {
                 *slot = y;
@@ -566,5 +589,51 @@ mod tests {
         assert_eq!(a, b);
         assert!(a[..3].iter().all(|&y| y == 0.0));
         assert_eq!(a[3], -0.5);
+    }
+
+    /// The audits of 2026-12-15: audio-rate modulation pumped the loop past
+    /// the engine's 10⁶ within seconds, and the string was muted for the
+    /// run. It stays bounded, and rings out once the modulation stops.
+    #[test]
+    fn audio_rate_modulation_never_runs_away() {
+        let sr = 48_000.0;
+        // One impulse, `moved` frames of `f`, then `still` frames of `f(0)`:
+        // the peak, and the last tenth of a second's.
+        let run = |moved: usize, still: usize, f: &dyn Fn(usize) -> [f64; 4]| {
+            let frames = moved + still;
+            let at = |n: usize| f(if n < moved { n } else { 0 });
+            let lanes: Vec<Vec<f64>> = (0..4)
+                .map(|p| (0..frames).map(|n| at(n)[p]).collect())
+                .collect();
+            let position = vec![POSITION; frames];
+            let mut lanes: Vec<&[f64]> = lanes.iter().map(Vec::as_slice).collect();
+            lanes.push(&position);
+            let mut x = vec![0.0; frames];
+            x[0] = 1.0;
+            let mut string = StringModel::default();
+            string.prepare(&context(sr, 256, 0));
+            let timeline = Timeline {
+                signals: &[&x],
+                parameters: &lanes,
+                triggers: &[&[]],
+            };
+            let run = render(&mut string, &timeline, frames, 256);
+            let peak = |y: &[f64]| y.iter().fold(0.0f64, |p, y| p.max(y.abs()));
+            let y = &run.signals[0];
+            (peak(y), peak(&y[frames - 4800..]))
+        };
+        let tau = std::f64::consts::TAU;
+        let fm = |n: usize| {
+            let f = 220.0 * (1.0 + 0.05 * libm::sin(tau * 110.0 * n as f64 / sr));
+            [f, 2.0, 0.5, 0.0]
+        };
+        let (peak, tail) = run(1_000_000, 480_000, &fm);
+        assert!(peak > LOUD, "the case that ran away: {peak}");
+        assert!(peak < 2.0 * LOUD, "{peak}");
+        assert!(tail < 1e-3, "it rings out: {tail}");
+        let steps = |n: usize| [if n % 8 < 4 { 440.0 } else { 466.0 }, 60.0, 0.5, 0.5];
+        assert!(run(200_000, 0, &steps).0 < 2.0 * LOUD);
+        let stiff = |n: usize| [1000.0, 60.0, 0.5, (n % 2) as f64];
+        assert!(run(200_000, 0, &stiff).0 < 2.0 * LOUD);
     }
 }
